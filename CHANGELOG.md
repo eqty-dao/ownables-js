@@ -1,3 +1,10 @@
+# [0.18.0](https://github.com/eqty-dao/ownables-js/compare/v0.17.0...v0.18.0) (2026-11-30)
+
+
+### Features
+
+* remove remaining ownable lock capabilities ([39e8345](https://github.com/eqty-dao/ownables-js/commit/39e8345fde9bbbc8f30ad9891e8ea95e9e671408))
+
 # [0.17.0](https://github.com/eqty-dao/ownables-js/compare/v0.16.0...v0.17.0) (2026-11-27)
 
 

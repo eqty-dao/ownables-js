@@ -76,7 +76,6 @@ describe('PackageService', () => {
     isClosable: false,
     isConsumable: false,
     isConsumer: false,
-    isLockable: false,
     isTransferable: false,
   };
 
@@ -97,7 +96,6 @@ describe('PackageService', () => {
                 isClosable: false,
                 isConsumable: false,
                 isConsumer: false,
-                isLockable: false,
                 isTransferable: false,
               },
             ]
@@ -458,7 +456,6 @@ describe('PackageService', () => {
       isClosable: false,
       isConsumable: true,
       isConsumer: true,
-      isLockable: false,
       isTransferable: true,
     });
   });
@@ -493,34 +490,8 @@ describe('PackageService', () => {
       isClosable: true,
       isConsumable: false,
       isConsumer: false,
-      isLockable: false,
       isTransferable: true,
     });
-  });
-
-  it('computes lockable capabilities when execute schema exposes lock', async () => {
-    const service = createService(
-      {} as any,
-      {} as any,
-      { get: () => [], set: () => undefined } as any
-    );
-
-    vi.spyOn(service as any, 'getPackageJson')
-      .mockResolvedValueOnce({
-        oneOf: [{ required: ['get_info'] }],
-      })
-      .mockResolvedValueOnce({
-        oneOf: [{ required: ['lock', 'transfer'] }],
-      });
-
-    const dynamicCaps = await (service as any).getCapabilities([
-      new File(['{}'], 'package.json'),
-      new File(['wasm'], 'ownable_bg.wasm'),
-      new File(['{}'], 'query_msg.json'),
-      new File(['{}'], 'execute_msg.json'),
-    ]);
-
-    expect(dynamicCaps.isLockable).toBe(true);
   });
 
   it('throws when package.json is missing or query schema lacks get_info', async () => {

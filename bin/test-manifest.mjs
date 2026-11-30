@@ -18,9 +18,17 @@ const baseDir = resolve('ownables', pkg);
 const manifestPath = resolve(baseDir, 'artifacts', 'code-hash-manifest.json');
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
-const includesRequired = (schema, method) =>
-  Array.isArray(schema.oneOf) &&
-  schema.oneOf.some((entry) => Array.isArray(entry.required) && entry.required.includes(method));
+const assertDossierMethods = (querySchema, executeSchema) => {
+  for (const [label, schema, expected] of [
+    ['query', querySchema, ['get_info', 'get_metadata', 'get_attachments', 'is_closed']],
+    ['execute', executeSchema, ['transfer', 'attach', 'close']],
+  ]) {
+    const methods = schema.oneOf?.flatMap((entry) => entry.required ?? []).sort() ?? [];
+    if (JSON.stringify(methods) !== JSON.stringify(expected.sort())) {
+      throw new Error(`Unexpected Dossier ${label} methods: ${JSON.stringify(methods)}`);
+    }
+  }
+};
 
 if (!manifest.codeHash || !/^0x[0-9a-fA-F]{64}$/.test(manifest.codeHash)) {
   throw new Error(
@@ -76,33 +84,7 @@ if (pkg === 'dossier') {
   const querySchema = JSON.parse(querySchemaText);
   const executeSchema = JSON.parse(executeSchemaText);
 
-  if (includesRequired(querySchema, 'get_widget_state')) {
-    throw new Error('Dossier query schema must not expose get_widget_state');
-  }
-
-  for (const method of ['is_locked']) {
-    if (includesRequired(querySchema, method)) {
-      throw new Error(`Dossier query schema must not expose ${method}`);
-    }
-  }
-
-  for (const method of ['lock']) {
-    if (includesRequired(executeSchema, method)) {
-      throw new Error(`Dossier execute schema must not expose ${method}`);
-    }
-  }
-
-  for (const method of ['get_attachments', 'is_closed']) {
-    if (!includesRequired(querySchema, method)) {
-      throw new Error(`Dossier query schema must expose ${method}`);
-    }
-  }
-
-  for (const method of ['attach', 'close']) {
-    if (!includesRequired(executeSchema, method)) {
-      throw new Error(`Dossier execute schema must expose ${method}`);
-    }
-  }
+  assertDossierMethods(querySchema, executeSchema);
 
   if (JSON.stringify(packageJson.keywords ?? []) !== JSON.stringify(['internal'])) {
     throw new Error(
@@ -126,32 +108,7 @@ if (pkg === 'dossier') {
   const executeSchemaPath = resolve(baseDir, 'schema', 'execute_msg.json');
   const querySchema = JSON.parse(readFileSync(querySchemaPath, 'utf8'));
   const executeSchema = JSON.parse(readFileSync(executeSchemaPath, 'utf8'));
-  const queryMethods = querySchema.oneOf?.flatMap((entry) => entry.required ?? []) ?? [];
-  const executeMethods = executeSchema.oneOf?.flatMap((entry) => entry.required ?? []) ?? [];
-
-  for (const method of ['get_attachments', 'is_closed']) {
-    if (!queryMethods.includes(method)) {
-      throw new Error(`Dossier query schema is missing ${method}`);
-    }
-  }
-
-  for (const method of ['attach', 'close']) {
-    if (!executeMethods.includes(method)) {
-      throw new Error(`Dossier execute schema is missing ${method}`);
-    }
-  }
-
-  if (queryMethods.includes('get_widget_state')) {
-    throw new Error('Dossier query schema must not expose get_widget_state');
-  }
-
-  if (queryMethods.includes('is_locked')) {
-    throw new Error('Dossier query schema must not expose is_locked');
-  }
-
-  if (executeMethods.includes('lock')) {
-    throw new Error('Dossier execute schema must not expose lock');
-  }
+  assertDossierMethods(querySchema, executeSchema);
 }
 
 console.log(`manifest is valid for ${pkg}`);

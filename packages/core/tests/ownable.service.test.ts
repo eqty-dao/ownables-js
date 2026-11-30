@@ -22,7 +22,6 @@ const basePkg = {
   isClosable: false,
   isConsumable: false,
   isConsumer: false,
-  isLockable: false,
   isTransferable: false,
 };
 

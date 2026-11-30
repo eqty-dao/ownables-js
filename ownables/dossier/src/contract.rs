@@ -257,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn register_rejects_lock_events_for_non_lockable_dossier() {
+    fn register_rejects_unknown_events() {
         let mut deps = mock_dependencies();
         instantiate_dossier(deps.as_mut());
 
@@ -266,7 +266,7 @@ mod tests {
             deps.as_mut(),
             RegisterPublicEventMsg {
                 source: "0xsource".to_string(),
-                event_type: "lock".to_string(),
+                event_type: "unknown".to_string(),
                 data: vec![1, 2, 3],
                 block_number: 1,
                 transaction_hash: vec![0xaa],
@@ -274,10 +274,10 @@ mod tests {
                 log_index: 0,
             },
         )
-        .expect_err("dossier must reject lock register events");
+        .expect_err("dossier must reject unknown register events");
 
         match error {
-            ContractError::MatchEventError { val } => assert_eq!(val, "lock"),
+            ContractError::MatchEventError { val } => assert_eq!(val, "unknown"),
             other => panic!("expected unknown event error, got {other:?}"),
         }
     }

@@ -124,7 +124,6 @@ describe('@ownables/builder', () => {
         isClosable: true,
         isConsumable: false,
         isConsumer: false,
-        isLockable: false,
         isTransferable: true,
       }),
     };
@@ -165,7 +164,6 @@ describe('@ownables/builder', () => {
         isClosable: true,
         isConsumable: false,
         isConsumer: false,
-        isLockable: false,
         isTransferable: true,
       }),
     };
@@ -211,7 +209,6 @@ describe('@ownables/builder', () => {
         isClosable: true,
         isConsumable: false,
         isConsumer: false,
-        isLockable: false,
         isTransferable: true,
       }),
     };
@@ -297,7 +294,6 @@ describe('@ownables/builder', () => {
           isClosable: true,
           isConsumable: false,
           isConsumer: false,
-          isLockable: false,
           isTransferable: true,
         }),
       };

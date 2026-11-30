@@ -494,11 +494,11 @@ mod tests {
     }
 
     #[test]
-    fn register_handler_rejects_lock_event_for_non_lockable_dossier() {
+    fn register_handler_rejects_unknown_events() {
         let request = AbiRegisterRequest {
             msg: RegisterPublicEventMsg {
                 source: "0xsource".to_string(),
-                event_type: "lock".to_string(),
+                event_type: "unknown".to_string(),
                 data: vec![1, 2, 3],
                 block_number: 1,
                 transaction_hash: vec![0xaa, 0xbb],
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn encode_public_event_handler_echoes_payload_bytes() {
         let request = AbiEncodePublicEventRequest {
-            event_type: "lock".to_string(),
+            event_type: "unknown".to_string(),
             data: vec![1, 2, 3, 4],
         };
 
@@ -564,7 +564,7 @@ mod tests {
     #[test]
     fn encode_public_event_msg_uses_camel_case() {
         let msg = EncodePublicEventMsg {
-            event_type: "lock".to_string(),
+            event_type: "unknown".to_string(),
             data: vec![0xde, 0xad],
         };
 

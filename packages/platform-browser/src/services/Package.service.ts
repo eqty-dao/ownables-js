@@ -52,7 +52,6 @@ const capabilitiesStaticOwnable = {
   isClosable: false,
   isConsumable: false,
   isConsumer: false,
-  isLockable: false,
   isTransferable: false,
 };
 
@@ -415,7 +414,6 @@ export default class PackageService {
       isClosable: hasMethod(query, 'is_closed') && hasMethod(execute, 'close'),
       isConsumable: hasMethod(execute, 'consume'),
       isConsumer: hasMethod(query, 'is_consumer_of'),
-      isLockable: hasMethod(execute, 'lock'),
       isTransferable: hasMethod(execute, 'transfer'),
     };
   }

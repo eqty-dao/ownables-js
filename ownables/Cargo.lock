@@ -2021,9 +2021,9 @@ dependencies = [
 
 [[package]]
 name = "ownable-std"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38aab6b371e368ec2093e1012532743ce235718c4aefaef32b222e684fc0589f"
+checksum = "d416a61b671543fec3c23c9484052635d2038afbf1c310f0bbd6056856409e45"
 dependencies = [
  "alloy-sol-types",
  "ciborium",
@@ -2039,9 +2039,9 @@ dependencies = [
 
 [[package]]
 name = "ownable-std-macros"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cd77e222b95661c57e078b6f576592672f44a895ae38dc301977808299b4384"
+checksum = "ec953911a043f274dbdc2414361b836eb1646c3a0ca874a940762db8a45b4b53"
 dependencies = [
  "proc-macro2",
  "quote",

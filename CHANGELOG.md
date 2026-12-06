@@ -1,3 +1,10 @@
+# [0.19.0](https://github.com/eqty-dao/ownables-js/compare/v0.18.0...v0.19.0) (2026-12-06)
+
+
+### Features
+
+* restore NFT identity across Ownables libraries ([2ce2144](https://github.com/eqty-dao/ownables-js/commit/2ce21445126b2dfaad096f14cde2358ff113c7f9))
+
 # [0.18.0](https://github.com/eqty-dao/ownables-js/compare/v0.17.0...v0.18.0) (2026-11-30)
 
 

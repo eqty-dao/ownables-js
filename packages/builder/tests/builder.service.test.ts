@@ -359,29 +359,10 @@ describe('@ownables/builder', () => {
     });
   });
 
-  it('buildInstantiateMsg ignores retired identity input from JavaScript callers', () => {
-    const retiredIdentityField = ['n', 'f', 't'].join('');
-    const payload = buildInstantiateMsg({
-      name: 'Name',
-      description: 'Desc',
-      packageCid: 'bafy-test',
-      networkId: 84,
-      [retiredIdentityField]: {
-        network: 'eip155:1',
-        address: '0x123',
-        id: '1',
-      },
-    });
-
-    expect(payload).not.toHaveProperty(retiredIdentityField);
-    expect(payload).toEqual({
-      name: 'Name',
-      description: 'Desc',
-      package: 'bafy-test',
-      network_id: 84,
-      ownable_type: 'dossier',
-      keywords: [],
-    });
+  it('buildInstantiateMsg preserves an optional NFT reference', () => {
+    const nft = { network: 'eip155:84532', address: '0x123', id: '77' };
+    const payload = buildInstantiateMsg({ name: 'Name', description: 'Desc', packageCid: 'bafy-test', networkId: 84532, nft });
+    expect(payload.nft).toEqual(nft);
   });
 
   it('deploy verifies code hash when adapter supports it', async () => {

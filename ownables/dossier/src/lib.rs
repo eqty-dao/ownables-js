@@ -442,7 +442,7 @@ mod tests {
         RegisterPublicEventMsg,
     };
     use cosmwasm_std::Addr;
-    use ownable_std::{AttachmentInput, GetAttachmentsResponse, NftInput};
+    use ownable_std::{AttachmentInput, GetAttachmentsResponse};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -472,10 +472,7 @@ mod tests {
                 ownable_type: Some("dossier".to_string()),
                 network_id: 1,
                 package: "bafy-package".to_string(),
-                nft: Some(NftInput {
-                    network: "eip155:1".to_string(),
-                    address: "nft-contract-address".to_string(),
-                }),
+                nft: None,
             },
             info: sample_info(),
         };

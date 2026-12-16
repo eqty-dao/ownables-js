@@ -1,3 +1,4 @@
+import { parseNftContractActions, type NftContractActions } from '@ownables/core';
 import LocalStorageService from './LocalStorage.service.js';
 import type {
   TypedPackageCapabilities,
@@ -135,7 +136,8 @@ export default class PackageService {
     keywords: string[],
     capabilities: TypedPackageCapabilities,
     isNotLocal?: boolean,
-    uniqueMessageHash?: string
+    uniqueMessageHash?: string,
+    contractActions?: NftContractActions
   ): TypedPackage {
     const packages = (this.localStorage.get('packages') || []) as TypedPackage[];
 
@@ -155,6 +157,7 @@ export default class PackageService {
         cid,
         keywords,
         ...capabilities,
+        ...(contractActions ? { contractActions } : {}),
         ...(version ? { version } : {}),
         ...(ownablesAbi ? { ownablesAbi } : {}),
         ...(wireFormat ? { wireFormat } : {}),
@@ -175,6 +178,7 @@ export default class PackageService {
         ...(description ? { description } : {}),
         ...(uniqueMessageHash ? { uniqueMessageHash } : {}),
         ...capabilities,
+        ...(contractActions ? { contractActions } : {}),
       });
       const versionEntry = uniqueMessageHash
         ? { date: new Date(), cid, uniqueMessageHash }
@@ -400,8 +404,7 @@ export default class PackageService {
     const execute: TypedCosmWasmMsg = await this.getPackageJson('execute_msg.json', files);
 
     const hasMethod = (schema: TypedCosmWasmMsg, find: string) =>
-      schema.oneOf.findIndex((method: { required: string[] }) => method.required.includes(find)) >=
-      0;
+      schema?.oneOf?.some((method: { required: string[] }) => method.required?.includes(find)) ?? false;
 
     if (!hasMethod(query, 'get_info'))
       throw new Error('Invalid package: missing `get_info` query method');
@@ -552,6 +555,8 @@ export default class PackageService {
       for (const event of chain.events) event.attachments.length = 0;
     }
 
+    const declaration = files.find(file => file.name === 'contract-actions.json');
+    const contractActions = declaration && parseNftContractActions(JSON.parse(await declaration.text()));
     await this.storeAssets(cid, files, attachments);
 
     //Store package info
@@ -566,7 +571,8 @@ export default class PackageService {
       keywords,
       capabilities,
       bundle !== undefined,
-      uniqueMessageHash
+      uniqueMessageHash,
+      contractActions
     );
 
     //Attach chain if needed

@@ -1,3 +1,4 @@
+import { NftService } from './Nft.service.js';
 import {
   AnchorClient,
   Binary,
@@ -80,6 +81,10 @@ const buildAnchorValidationResult = (
  * EQTYService
  */
 export default class EQTYService {
+  get nft(): NftService {
+    return this.nftAdapter ??= new NftService(this.publicClient, this.walletClient, this.anchorContractAddress, this.address);
+  }
+  private nftAdapter?: NftService;
   private publicClient: PublicClient;
   private walletClient: WalletClient;
   private anchorClient: AnchorClientLike;

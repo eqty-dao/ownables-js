@@ -1,5 +1,5 @@
 export interface TypedOwnableInfo {
-  owner: string;
+  owner?: string;
   issuer: string;
   ownable_type?: string;
   nft?: NftObject;

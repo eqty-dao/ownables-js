@@ -123,7 +123,12 @@ describe('OwnableService', () => {
     const eqty = {
       address: '0x1111111111111111111111111111111111111111',
       chainId: 84532,
-      sign: vi.fn(),
+      sign: vi.fn((event: Event) => event.signWith({
+        getAddress: async () => eqty.address,
+        signTypedData: async () => `0x${'ab'.repeat(65)}`,
+      })),
+      anchor: vi.fn(),
+      submitAnchors: vi.fn(),
     };
     const service = createService({} as any, { anchoring: false } as any, eqty as any, {} as any);
     const nft = { network: 'eip155:84532', address: '0x2222222222222222222222222222222222222222' };
@@ -131,6 +136,8 @@ describe('OwnableService', () => {
     const event = eqty.sign.mock.calls[0][0];
     expect(event.parsedData).toMatchObject({ ownable_id: result.chain.id, nft });
     expect(Object.keys(event.parsedData.nft).sort()).toEqual(['address', 'network']);
+    expect(eqty.anchor).toHaveBeenCalledOnce();
+    expect(eqty.submitAnchors).toHaveBeenCalledOnce();
   });
 
   it('terminates rpc when clearing', () => {

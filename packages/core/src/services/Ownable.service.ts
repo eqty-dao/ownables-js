@@ -11,7 +11,7 @@ import type {
 } from '../interfaces/core.js';
 import JSZip from 'jszip';
 import type { TypedPackage } from '../types/TypedPackage.js';
-import type { TypedOwnableInfo } from '../types/TypedOwnableInfo.js';
+import type { NftInput, TypedOwnableInfo } from '../types/TypedOwnableInfo.js';
 import { ConsumptionEvidencePendingError } from '../types/OwnableRuntime.js';
 import type {
   ConsumptionVerificationOptions,
@@ -275,7 +275,8 @@ export default class OwnableService {
 
   async create(
     pkg: TypedPackage,
-    onProgress?: LogProgress
+    onProgress?: LogProgress,
+    options: { nft?: NftInput } = {}
   ): Promise<{ chain: EventChain; txHash?: string }> {
     const progress = new ProgressService(onProgress);
     const address = this.eqty.address;
@@ -283,10 +284,13 @@ export default class OwnableService {
     const chain = EventChain.create(address, networkId);
     const anchors: Array<any> = [];
 
-    if (pkg.isDynamic || this.anchoring) {
+    if (pkg.isDynamic || this.anchoring || options.nft) {
       const msg: any = {
         '@context': 'instantiate_msg.json',
         ownable_id: chain.id,
+        ...(options.nft
+          ? { nft: { network: options.nft.network, address: options.nft.address } }
+          : {}),
         package: pkg.cid,
         network_id: networkId,
         keywords: pkg.keywords ?? [],

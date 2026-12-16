@@ -5,11 +5,14 @@ export interface TypedOwnableInfo {
   nft?: NftObject;
 }
 
-export interface NftObject {
+export interface NftInput {
   address: string;
-  id: string;
-  lock_service?: any;
   network: string;
+}
+
+export interface NftObject extends NftInput {
+  /** Full uint256 token ID, serialized as a decimal string. */
+  id: string;
 }
 
 export interface TypedMetadata {

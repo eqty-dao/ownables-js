@@ -43,7 +43,7 @@ pub fn instantiate(
 
     NETWORK_ID.save(deps.storage, &msg.network_id)?;
     if let Some(nft) = msg.nft {
-        NFT_ITEM.save(deps.storage, &nft)?;
+        NFT_ITEM.save(deps.storage, &nft.into_nft(&msg.ownable_id)?)?;
     }
     METADATA.save(deps.storage, &metadata)?;
     CLOSED.save(deps.storage, &false)?;
@@ -207,7 +207,7 @@ mod tests {
     use cosmwasm_std::from_json;
     use cosmwasm_std::testing::{mock_dependencies, mock_env};
     use cosmwasm_std::{Addr, MessageInfo};
-    use ownable_std::NFT;
+    use ownable_std::NftInput;
 
     fn mock_info(sender: &str) -> MessageInfo {
         MessageInfo {
@@ -224,15 +224,13 @@ mod tests {
             InstantiateMsg {
                 name: "Dossier".to_string(),
                 description: "A living file dossier".to_string(),
-                ownable_id: "dossier-1".to_string(),
+                ownable_id: "00".to_string(),
                 ownable_type: Some("static_image".to_string()),
                 network_id: 1,
                 package: "bafy-package".to_string(),
-                nft: Some(NFT {
+                nft: Some(NftInput {
                     network: "eip155:1".to_string(),
-                    id: 1u128.into(),
                     address: "nft-contract-address".to_string(),
-                    lock_service: None,
                 }),
             },
         )

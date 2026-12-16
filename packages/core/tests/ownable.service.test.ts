@@ -119,6 +119,20 @@ describe('OwnableService', () => {
     expect(eqty.anchor).not.toHaveBeenCalled();
   });
 
+  it('signs the NFT contract reference before minting without a token ID', async () => {
+    const eqty = {
+      address: '0x1111111111111111111111111111111111111111',
+      chainId: 84532,
+      sign: vi.fn(),
+    };
+    const service = createService({} as any, { anchoring: false } as any, eqty as any, {} as any);
+    const nft = { network: 'eip155:84532', address: '0x2222222222222222222222222222222222222222' };
+    const result = await service.create(basePkg as any, undefined, { nft });
+    const event = eqty.sign.mock.calls[0][0];
+    expect(event.parsedData).toMatchObject({ ownable_id: result.chain.id, nft });
+    expect(Object.keys(event.parsedData.nft).sort()).toEqual(['address', 'network']);
+  });
+
   it('terminates rpc when clearing', () => {
     const service = createService({} as any, { anchoring: false } as any, {} as any, {} as any);
     const rpc = { terminate: vi.fn() } as any;

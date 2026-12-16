@@ -120,7 +120,9 @@ export class BuilderService {
       network_id: input.networkId,
       ownable_type: FIXED_OWNABLE_TYPE,
       keywords: input.keywords ?? [],
-      ...(input.nft !== undefined ? { nft: input.nft } : {}),
+      ...(input.nft !== undefined
+        ? { nft: { network: input.nft.network, address: input.nft.address } }
+        : {}),
     };
   }
 

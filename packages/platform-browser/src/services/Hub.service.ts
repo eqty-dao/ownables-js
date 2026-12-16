@@ -12,8 +12,8 @@ export interface HubAvailableUploadResult {
   status: 'available';
   ownableId: string;
   cid: string;
-  owner?: string;
-  ownerAccount?: string;
+  owner?: string | null;
+  ownerAccount?: string | null;
   nftNetwork?: string;
   smartContractAddress?: string;
   NftId?: string;

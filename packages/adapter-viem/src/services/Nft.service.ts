@@ -144,7 +144,7 @@ export class NftService implements NftChainAdapter {
     return { deploymentBlock: proof.deploymentBlock };
   }
   async ownership(input: NftObject) {
-    return this.ownershipAt(input, await this.client.getBlockNumber());
+    return this.ownershipAt(input, await this.client.getBlockNumber({ cacheTime: 0 }));
   }
 
   async ownershipAt(input: NftObject, blockNumber: bigint) {
@@ -214,7 +214,7 @@ export class NftService implements NftChainAdapter {
       throw new Error('NFT transaction failed verification');
     return {
       receipt,
-      transactionHash: hash as string,
+      transactionHash: receipt.transactionHash as string,
       blockNumber: receipt.blockNumber.toString(),
     };
   }
@@ -238,7 +238,7 @@ export class NftService implements NftChainAdapter {
   async mint(nft: NftObject, recipient: string, options?: NftSendOptions) {
     const tx = await this.send(nft, 'mint', [getAddress(recipient), BigInt(nft.id)], 0n, options);
     this.verifyTransfer(tx.receipt.logs, nft, zeroAddress, recipient);
-    const owner = await this.ownership(nft);
+    const owner = await this.ownershipAt(nft, tx.receipt.blockNumber);
     if (owner.status !== 'minted' || !same(owner.holder, recipient))
       throw new Error('Mint recipient verification failed');
     return { transactionHash: tx.transactionHash, blockNumber: tx.blockNumber };
@@ -250,7 +250,7 @@ export class NftService implements NftChainAdapter {
       BigInt(nft.id),
     ]);
     this.verifyTransfer(tx.receipt.logs, nft, this.account!, recipient);
-    const owner = await this.ownership(nft);
+    const owner = await this.ownershipAt(nft, tx.receipt.blockNumber);
     if (owner.status !== 'minted' || !same(owner.holder, recipient))
       throw new Error('Transfer recipient verification failed');
     return { transactionHash: tx.transactionHash, blockNumber: tx.blockNumber };

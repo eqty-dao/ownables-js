@@ -1,3 +1,10 @@
+# [0.20.0](https://github.com/eqty-dao/ownables-js/compare/v0.19.0...v0.20.0) (2026-12-21)
+
+
+### Features
+
+* support automatic NFT Ownable issuance and transfers ([a6647e6](https://github.com/eqty-dao/ownables-js/commit/a6647e66526dea41deb42a24298c6fcd9a3bf9ec))
+
 # [0.19.0](https://github.com/eqty-dao/ownables-js/compare/v0.18.0...v0.19.0) (2026-12-06)
 
 

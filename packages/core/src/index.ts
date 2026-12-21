@@ -22,3 +22,5 @@ export * from './services/Progress.service.js';
 export { default as EventChainService } from './services/EventChain.service.js';
 export { default as OwnableService } from './services/Ownable.service.js';
 export { default as WorkerRPC } from './services/WorkerRPC.service.js';
+export * from './types/Nft.js';
+export { NftFlowService } from './services/NftFlow.service.js';

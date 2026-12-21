@@ -1,4 +1,4 @@
-import type { TypedPackage } from '@ownables/core';
+import type { NftInput, TypedPackage } from '@ownables/core';
 
 export const FIXED_OWNABLE_TYPE = 'dossier';
 
@@ -36,7 +36,7 @@ export interface PreparedOwnable {
 export interface BuildInstantiateMsgInput extends OwnableMetadataInput {
   packageCid: string;
   networkId: number;
-  nft?: unknown;
+  nft?: NftInput;
 }
 
 export interface InstantiateMsgPayload {
@@ -46,7 +46,7 @@ export interface InstantiateMsgPayload {
   network_id: number;
   ownable_type: string;
   keywords: string[];
-  nft?: unknown;
+  nft?: NftInput;
 }
 
 export interface DeployParams {

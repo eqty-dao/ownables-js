@@ -12,8 +12,8 @@ export interface HubAvailableUploadResult {
   status: 'available';
   ownableId: string;
   cid: string;
-  owner?: string;
-  ownerAccount?: string;
+  owner?: string | null;
+  ownerAccount?: string | null;
   nftNetwork?: string;
   smartContractAddress?: string;
   NftId?: string;
@@ -285,6 +285,25 @@ export default class HubService {
 
       return (await response.json()) as HubUploadResult;
     });
+  }
+
+  async findOwnableByNft(address: string, tokenId: string): Promise<{ ownableId: string; packageCid: string }> {
+    const response = await this.fetchFn(this.networkEndpoint(`/ownables/nft/${encodeURIComponent(address)}/${encodeURIComponent(tokenId)}`));
+    if (!response.ok) throw new Error(`Hub NFT lookup failed: ${await readError(response)}`);
+    const { ownableId, packageCid } = await response.json();
+    if (typeof ownableId !== 'string' || typeof packageCid !== 'string') throw new Error('Invalid Hub NFT lookup response');
+    return { ownableId, packageCid };
+  }
+
+  async waitForPublishedOwnable(ownableId: string): Promise<void> {
+    const endpoint = this.networkEndpoint(`/ownables/${encodeURIComponent(ownableId)}/verification`);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const response = await this.fetchFn(endpoint);
+      if (response.ok && (await response.json()).verified === true) return;
+      if (!response.ok && response.status !== 404) throw new Error(`Hub verification failed: ${await readError(response)}`);
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+    throw new Error('Hub has not confirmed publication');
   }
 
   async downloadOwnable(ownableId: string, onProgress?: LogProgress): Promise<File> {

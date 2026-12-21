@@ -1,5 +1,6 @@
 use crate::error::ContractError;
 use crate::msg::{ExecuteMsg, IngestEventMsg, InstantiateMsg, QueryMsg, RegisterPublicEventMsg};
+use crate::state::NFT_ISSUER;
 use crate::state::{
     ATTACHMENTS, CLOSED, METADATA, NETWORK_ID, NFT_ITEM, OWNABLE_INFO, PACKAGE_CID,
 };
@@ -7,6 +8,7 @@ use cosmwasm_std::{
     Addr, Binary, Deps, DepsMut, Env, MessageInfo, Response, StdResult, to_json_binary,
 };
 use cw2::set_contract_version;
+use ownable_std::NftInfoResponse;
 use ownable_std::{
     Attachment, AttachmentInput, GetAttachmentsResponse, InfoResponse, Metadata, OwnableInfo,
     ensure_owner,
@@ -42,17 +44,20 @@ pub fn instantiate(
     };
 
     NETWORK_ID.save(deps.storage, &msg.network_id)?;
+    let mut response = Response::new().add_attribute("method", "instantiate");
     if let Some(nft) = msg.nft {
-        NFT_ITEM.save(deps.storage, &nft)?;
+        NFT_ITEM.save(deps.storage, &nft.into_nft(&msg.ownable_id)?)?;
+        NFT_ISSUER.save(deps.storage, &info.sender)?;
+    } else {
+        OWNABLE_INFO.save(deps.storage, &ownable_info)?;
+        response = response.add_attribute("owner", ownable_info.owner.clone());
     }
     METADATA.save(deps.storage, &metadata)?;
     CLOSED.save(deps.storage, &false)?;
     ATTACHMENTS.save(deps.storage, &Vec::new())?;
-    OWNABLE_INFO.save(deps.storage, &ownable_info)?;
     PACKAGE_CID.save(deps.storage, &msg.package)?;
 
-    Ok(Response::new()
-        .add_attribute("method", "instantiate")
+    Ok(response
         .add_attribute("owner", ownable_info.owner.to_string())
         .add_attribute("issuer", ownable_info.issuer.to_string())
         .add_attribute("ownable_type", OWNABLE_TYPE))
@@ -64,6 +69,9 @@ pub fn execute(
     info: MessageInfo,
     msg: ExecuteMsg,
 ) -> Result<Response, ContractError> {
+    if NFT_ITEM.may_load(deps.storage)?.is_some() {
+        return Err(ContractError::NotImplemented {});
+    }
     match msg {
         ExecuteMsg::Transfer { to } => try_transfer(info, deps, to),
         ExecuteMsg::Attach { attachments } => try_attach(info, deps, attachments),
@@ -186,6 +194,13 @@ fn query_attachments(deps: Deps) -> StdResult<Binary> {
 }
 
 fn query_ownable_info(deps: Deps) -> StdResult<Binary> {
+    if let Some(nft) = NFT_ITEM.may_load(deps.storage)? {
+        return to_json_binary(&NftInfoResponse {
+            issuer: NFT_ISSUER.load(deps.storage)?,
+            nft,
+            ownable_type: "dossier".to_string(),
+        });
+    }
     let nft = NFT_ITEM.may_load(deps.storage)?;
     let ownable_info = OWNABLE_INFO.load(deps.storage)?;
     to_json_binary(&InfoResponse {
@@ -207,7 +222,6 @@ mod tests {
     use cosmwasm_std::from_json;
     use cosmwasm_std::testing::{mock_dependencies, mock_env};
     use cosmwasm_std::{Addr, MessageInfo};
-    use ownable_std::NFT;
 
     fn mock_info(sender: &str) -> MessageInfo {
         MessageInfo {
@@ -224,16 +238,11 @@ mod tests {
             InstantiateMsg {
                 name: "Dossier".to_string(),
                 description: "A living file dossier".to_string(),
-                ownable_id: "dossier-1".to_string(),
+                ownable_id: "00".to_string(),
                 ownable_type: Some("static_image".to_string()),
                 network_id: 1,
                 package: "bafy-package".to_string(),
-                nft: Some(NFT {
-                    network: "eip155:1".to_string(),
-                    id: 1u128.into(),
-                    address: "nft-contract-address".to_string(),
-                    lock_service: None,
-                }),
+                nft: None,
             },
         )
         .expect("instantiate dossier");

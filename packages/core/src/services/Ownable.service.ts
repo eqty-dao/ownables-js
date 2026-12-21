@@ -1,3 +1,4 @@
+import { nftInfo, parseNftContractActions } from '../types/Nft.js';
 import { EventChain, Event, Binary } from 'eqty-core';
 import { encode } from 'cbor-x';
 import type TypedDict from '../types/TypedDict.js';
@@ -11,7 +12,7 @@ import type {
 } from '../interfaces/core.js';
 import JSZip from 'jszip';
 import type { TypedPackage } from '../types/TypedPackage.js';
-import type { TypedOwnableInfo } from '../types/TypedOwnableInfo.js';
+import type { NftInput, TypedOwnableInfo } from '../types/TypedOwnableInfo.js';
 import { ConsumptionEvidencePendingError } from '../types/OwnableRuntime.js';
 import type {
   ConsumptionVerificationOptions,
@@ -275,18 +276,26 @@ export default class OwnableService {
 
   async create(
     pkg: TypedPackage,
-    onProgress?: LogProgress
+    onProgress?: LogProgress,
+    options: { nft?: NftInput } = {}
   ): Promise<{ chain: EventChain; txHash?: string }> {
     const progress = new ProgressService(onProgress);
     const address = this.eqty.address;
     const networkId = this.eqty.chainId;
+    if (pkg.contractActions) {
+      parseNftContractActions(pkg.contractActions);
+      if (!options.nft) throw new Error('This package requires an NFT binding');
+    }
     const chain = EventChain.create(address, networkId);
     const anchors: Array<any> = [];
 
-    if (pkg.isDynamic || this.anchoring) {
+    if (pkg.isDynamic || this.anchoring || options.nft) {
       const msg: any = {
         '@context': 'instantiate_msg.json',
         ownable_id: chain.id,
+        ...(options.nft
+          ? { nft: { network: options.nft.network, address: options.nft.address } }
+          : {}),
         package: pkg.cid,
         network_id: networkId,
         keywords: pkg.keywords ?? [],
@@ -297,7 +306,7 @@ export default class OwnableService {
       await progress.step('signEvent', () => this.eqty.sign(new Event(msg).addTo(chain)));
     }
 
-    if (this.anchoring) {
+    if (this.anchoring || options.nft) {
       const hash = chain.latestHash.hex;
       anchors.push(...chain.startingWith(Binary.fromHex(hash)).anchorMap);
     }
@@ -612,6 +621,11 @@ export default class OwnableService {
     stateDump: StateDump,
     progress: ProgressService
   ): Promise<{ stateDump: StateDump; registerEventHash?: string }> {
+    if (this.isAutomaticNft(chain)) {
+      const info = await this.rpc(chain.id).query({ get_info: {} }, stateDump);
+      const binding = nftInfo(info, chain.id);
+      if (event.source.toLowerCase() !== binding.address) throw new Error('Unexpected NFT public event source');
+    }
     const info: CosmWasmMessageInfo = {
       sender: this.eqty.address,
       funds: [],
@@ -622,6 +636,10 @@ export default class OwnableService {
       info,
       stateDump
     );
+    if (this.isAutomaticNft(chain)) {
+      await this.stateStore.setAll(`ownable:${chain.id}.state`, new Map(state));
+      return { stateDump: state };
+    }
     const registerEvent = new Event({
       '@context': 'register_msg.json',
       ...event,
@@ -914,6 +932,7 @@ export default class OwnableService {
                 { get_info: {} },
                 stateDump
               )) as TypedOwnableInfo;
+              if (!owner) throw new Error("Private consumption requires standalone ownership");
               consume = {
                 id: chain.id,
                 owner,
@@ -1194,7 +1213,8 @@ export default class OwnableService {
     indexedPublicEvents: IndexedPublicEvent[],
     onProgress?: LogProgress
   ): Promise<ReplayAttemptResult> {
-    return this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'snapshot', onProgress);
+    const reconcile = () => this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'snapshot', onProgress);
+    return this.isAutomaticNft(chain) ? this.withOwnableWrites([chain.id], reconcile) : reconcile();
   }
 
   async applyIndexedPublicEventStream(
@@ -1202,7 +1222,8 @@ export default class OwnableService {
     indexedPublicEvents: IndexedPublicEvent[],
     onProgress?: LogProgress
   ): Promise<ReplayAttemptResult> {
-    return this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'stream', onProgress);
+    const reconcile = () => this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'stream', onProgress);
+    return this.isAutomaticNft(chain) ? this.withOwnableWrites([chain.id], reconcile) : reconcile();
   }
 
   private async reconcileIndexedPublicEvents(
@@ -1343,6 +1364,11 @@ export default class OwnableService {
     };
   }
 
+  private isAutomaticNft(chain: EventChain): boolean {
+    const binding = chain.events[0]?.parsedData?.nft;
+    return !!binding?.network && !!binding.address && binding.id === undefined;
+  }
+
   async execute(
     chain: EventChain,
     msg: TypedDict,
@@ -1350,6 +1376,7 @@ export default class OwnableService {
     onProgress?: LogProgress,
     attachments: EventAttachmentInput[] = []
   ): Promise<StateDump> {
+    if (this.isAutomaticNft(chain)) throw new Error('Private execution is unavailable for NFT Ownables');
     const progress = new ProgressService(onProgress);
     const candidate = EventChain.from(chain.toJSON());
     const info = { sender: this.eqty.address, funds: [] } as CosmWasmMessageInfo;
@@ -1411,6 +1438,7 @@ export default class OwnableService {
     payload: TypedDict,
     onProgress?: LogProgress
   ): Promise<ReplayAttemptResult> {
+    if (this.isAutomaticNft(chain)) throw new Error('NFT Ownables receive public events from their bound NFT');
     const progress = new ProgressService(onProgress);
     const stateDump = await this.eventChains.getStateDump(chain.id, chain.state.hex);
     if (!stateDump) throw Error('State mismatch for emit public event');
@@ -1741,6 +1769,7 @@ export default class OwnableService {
         result.state
       )) as TypedOwnableInfo;
 
+      if (!owner) throw new Error("Private consumption requires standalone ownership");
       const source = EventChain.from(consumable.toJSON());
       const receiver = EventChain.from(consumer.toJSON());
       const signedConsume = new Event({ '@context': 'execute_msg.json', ...message }).addTo(source);

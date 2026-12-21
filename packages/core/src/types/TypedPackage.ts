@@ -9,7 +9,10 @@ export interface TypedPackageCapabilities {
   isTransferable: boolean;
 }
 
+import type { NftContractActions } from "./Nft.js";
+
 export interface TypedPackage extends TypedPackageCapabilities {
+  contractActions?: NftContractActions;
   title: string;
   detail?: unknown;
   name: string;

@@ -1,7 +1,8 @@
 import type { EventChain } from 'eqty-core';
 import {
   decodeEventLog,
-  encodeAbiParameters,
+  encodeFunctionData,
+  toFunctionSignature,
   getAddress,
   getContractAddress,
   keccak256,
@@ -11,10 +12,12 @@ import {
   zeroAddress,
   verifyTypedData,
 } from 'viem';
-import type { PublicClient, WalletClient, Hash } from 'viem';
+import type { Abi, AbiFunction, AbiParameter, PublicClient, WalletClient, Hash } from 'viem';
 import {
   validateNft,
   type NftChainAdapter,
+  type NftContractFunction,
+  type NftArgument,
   type NftSendOptions,
   type NftInput,
   type NftObject,
@@ -23,13 +26,7 @@ import {
 
 const abi = parseAbi([
   'function supportsInterface(bytes4) view returns (bool)',
-  'function anchor() view returns (address)',
-  'function eqty() view returns (address)',
-  'function eqtyToken() view returns (address)',
   'function ownerOf(uint256) view returns (address)',
-  'function quoteRequest() view returns (uint256)',
-  'function mint(address,uint256)',
-  'function setMood(uint256,uint8) payable',
   'function safeTransferFrom(address,address,uint256)',
   'error ERC721NonexistentToken(uint256 tokenId)',
   'event Transfer(address indexed from,address indexed to,uint256 indexed tokenId)',
@@ -54,7 +51,14 @@ export class NftService implements NftChainAdapter {
     if (chain.events.length !== 1) throw new Error('NFT Ownable must have one signed genesis');
     if (chain.isPartial()) throw new Error('NFT publication must start at genesis');
     await chain.validate(async (address, domain, types, message, signature) =>
-      verifyTypedData({ address: getAddress(address), domain: { ...domain, chainId: chain.networkId }, types, message, signature: signature as Hash, primaryType: 'Event' }),
+      verifyTypedData({
+        address: getAddress(address),
+        domain: { ...domain, chainId: chain.networkId },
+        types,
+        message,
+        signature: signature as Hash,
+        primaryType: 'Event',
+      })
     );
   }
 
@@ -137,10 +141,6 @@ export class NftService implements NftChainAdapter {
       throw new Error('NFT deployment signer differs from Ownable issuer');
     if (!(await this.read(address, 'supportsInterface', ['0x80ac58cd'])))
       throw new Error('Contract is not ERC-721');
-    if (!same(await this.read(address, 'anchor'), this.anchorAddress))
-      throw new Error('NFT Anchor configuration mismatch');
-    if (!same(await this.read(address, 'eqty'), await this.read(this.anchorAddress, 'eqtyToken')))
-      throw new Error('NFT EQTY configuration mismatch');
     return { deploymentBlock: proof.deploymentBlock };
   }
   async ownership(input: NftObject) {
@@ -173,7 +173,8 @@ export class NftService implements NftChainAdapter {
     functionName: string,
     args: readonly unknown[],
     value = 0n,
-    options?: NftSendOptions
+    options?: NftSendOptions,
+    callAbi: Abi = abi
   ) {
     await this.chain(nft);
     if (!this.wallet || !this.account) throw new Error('NFT operation requires a wallet');
@@ -183,17 +184,22 @@ export class NftService implements NftChainAdapter {
       throw new Error('Signing network changed');
     const { request } = await this.client.simulateContract({
       address: getAddress(nft.address),
-      abi,
+      abi: callAbi,
       functionName,
       args,
       account: getAddress(this.account),
       value,
     } as any);
-    if (options?.confirm && (functionName === 'mint' || functionName === 'setMood')) {
+    if (options?.confirm) {
       const gas = await this.client.estimateContractGas(request as any);
-      const display =
-        functionName === 'mint' ? { recipient: String(args[0]) } : { mood: Number(args[1]) };
-      await options.confirm({ nft, method: functionName, value, gas, ...display });
+      await options.confirm({
+        nft,
+        method: functionName,
+        args,
+        value,
+        gas,
+        kind: options.kind ?? 'action',
+      });
       if (
         (await this.wallet.getChainId()) !== (await this.client.getChainId()) ||
         !(await this.wallet.getAddresses()).some((address) => same(address, this.account!))
@@ -206,12 +212,19 @@ export class NftService implements NftChainAdapter {
     } as any);
     await options?.submitted?.(hash);
     const receipt = await this.client.waitForTransactionReceipt({ hash });
-    if (
-      receipt.status !== 'success' ||
-      !same(receipt.to!, nft.address) ||
-      !same(receipt.from, this.account)
-    )
+    if (receipt.status !== 'success' || !same(receipt.transactionHash, hash))
       throw new Error('NFT transaction failed verification');
+    const direct = receipt.to && same(receipt.to, nft.address) && same(receipt.from, this.account);
+    if (!direct) {
+      // A delegated account can execute the requested call through a relayer.
+      // The wallet supplies the transaction hash; mint/transfer effects are checked separately.
+      const accountCode = await this.client.getCode({
+        address: getAddress(this.account),
+        blockNumber: receipt.blockNumber,
+      });
+      if (!accountCode || !/^0xef0100[0-9a-f]{40}$/i.test(accountCode))
+        throw new Error('NFT transaction failed verification');
+    }
     return {
       receipt,
       transactionHash: receipt.transactionHash as string,
@@ -236,12 +249,22 @@ export class NftService implements NftChainAdapter {
     if (matches.length !== 1) throw new Error('Expected NFT Transfer missing from receipt');
   }
   async mint(nft: NftObject, recipient: string, options?: NftSendOptions) {
-    const tx = await this.send(nft, 'mint', [getAddress(recipient), BigInt(nft.id)], 0n, options);
-    this.verifyTransfer(tx.receipt.logs, nft, zeroAddress, recipient);
-    const owner = await this.ownershipAt(nft, tx.receipt.blockNumber);
+    if (!options?.call) throw new Error('Package mint declaration is required');
+    const result = await this.execute(
+      nft,
+      options.call.declaration,
+      { recipient },
+      options.call.abi,
+      { ...options, kind: 'mint' }
+    );
+    const receipt = await this.client.getTransactionReceipt({
+      hash: result.transactionHash as Hash,
+    });
+    this.verifyTransfer(receipt.logs, nft, zeroAddress, recipient);
+    const owner = await this.ownershipAt(nft, receipt.blockNumber);
     if (owner.status !== 'minted' || !same(owner.holder, recipient))
       throw new Error('Mint recipient verification failed');
-    return { transactionHash: tx.transactionHash, blockNumber: tx.blockNumber };
+    return { transactionHash: result.transactionHash, blockNumber: result.blockNumber };
   }
   async transfer(nft: NftObject, recipient: string) {
     const tx = await this.send(nft, 'safeTransferFrom', [
@@ -255,10 +278,162 @@ export class NftService implements NftChainAdapter {
       throw new Error('Transfer recipient verification failed');
     return { transactionHash: tx.transactionHash, blockNumber: tx.blockNumber };
   }
-  async setMood(nft: NftObject, mood: number, options?: NftSendOptions) {
-    if (!Number.isInteger(mood) || mood < 0 || mood > 4) throw new Error('Invalid mood');
-    const quote = await this.read(nft.address, 'quoteRequest');
-    const tx = await this.send(nft, 'setMood', [BigInt(nft.id), mood], quote, options);
+  private contractFunction(contractAbi: Abi, signature: string): AbiFunction {
+    const matches = contractAbi.filter(
+      (item): item is AbiFunction =>
+        item.type === 'function' && toFunctionSignature(item) === signature
+    );
+    if (matches.length !== 1)
+      throw new Error(`Function ${signature} is missing or ambiguous in the package ABI`);
+    return matches[0]!;
+  }
+
+  private argumentValue(parameter: AbiParameter, value: unknown): unknown {
+    const array = parameter.type.match(/^(.*)\[([0-9]*)\]$/);
+    if (array) {
+      if (!Array.isArray(value) || (array[2] && value.length !== Number(array[2])))
+        throw new Error('Invalid array argument');
+      return value.map((entry) =>
+        this.argumentValue({ ...parameter, type: array[1]! } as AbiParameter, entry)
+      );
+    }
+    if (parameter.type === 'tuple') {
+      const components = (parameter as AbiParameter & { components: readonly AbiParameter[] })
+        .components;
+      if (!value || typeof value !== 'object') throw new Error('Invalid tuple argument');
+      return components.map((component, index) =>
+        this.argumentValue(
+          component,
+          Array.isArray(value)
+            ? value[index]
+            : (value as Record<string, unknown>)[component.name ?? '']
+        )
+      );
+    }
+    if (/^u?int[0-9]*$/.test(parameter.type)) {
+      if (typeof value === 'number' && !Number.isSafeInteger(value))
+        throw new Error('Integer arguments must be exact');
+      if (
+        !['string', 'number', 'bigint'].includes(typeof value) ||
+        !/^-?[0-9]+$/.test(String(value))
+      )
+        throw new Error('Invalid integer argument');
+      const integer = BigInt(value as string | number | bigint);
+      const bits = Number(parameter.type.match(/[0-9]+/)?.[0] ?? 256);
+      const unsigned = parameter.type.startsWith('u');
+      const min = unsigned ? 0n : -(1n << BigInt(bits - 1));
+      const max = unsigned ? (1n << BigInt(bits)) - 1n : (1n << BigInt(bits - 1)) - 1n;
+      if (integer < min || integer > max)
+        throw new Error('Integer argument is outside its ABI range');
+      return bits <= 48 ? Number(integer) : integer;
+    }
+    return value;
+  }
+
+  private callArguments(
+    fn: AbiFunction,
+    declarations: readonly NftArgument[],
+    nft: NftObject,
+    inputs: Record<string, unknown>
+  ) {
+    if (fn.inputs.length !== declarations.length)
+      throw new Error('Argument declaration does not match package ABI');
+    return declarations.map((declaration, index) => {
+      const parameter = fn.inputs[index]!;
+      if (declaration.type && declaration.type !== parameter.type)
+        throw new Error('Argument type differs from package ABI');
+      const raw = declaration.binding === 'nft.id' ? nft.id : inputs[declaration.input!];
+      const value = this.argumentValue(parameter, raw);
+      if (
+        declaration.minimum !== undefined &&
+        BigInt(value as number | bigint | string) < BigInt(declaration.minimum)
+      )
+        throw new Error('Argument is below its declared minimum');
+      if (
+        declaration.maximum !== undefined &&
+        BigInt(value as number | bigint | string) > BigInt(declaration.maximum)
+      )
+        throw new Error('Argument is above its declared maximum');
+      return value;
+    });
+  }
+
+  async execute(
+    nft: NftObject,
+    declaration: NftContractFunction,
+    inputs: Record<string, unknown>,
+    contractAbi?: readonly unknown[],
+    options?: NftSendOptions
+  ) {
+    await this.chain(nft);
+    if (!this.account || !this.wallet) throw new Error('NFT operation requires a wallet');
+    if (declaration.target !== 'bound_nft')
+      throw new Error('NFT calls must target the bound collection');
+    const allowed = new Set(
+      [...declaration.arguments, ...(declaration.payment?.arguments ?? [])].flatMap((argument) =>
+        argument.input ? [argument.input] : []
+      )
+    );
+    if (
+      Object.keys(inputs).length !== allowed.size ||
+      Object.keys(inputs).some((key) => !allowed.has(key))
+    )
+      throw new Error('Unsupported NFT action arguments');
+    // Older packages carry human-readable function signatures in their declarations.
+    const suppliedAbi = contractAbi as Abi | undefined;
+    const signatures: string[] = [
+      `function ${declaration.function}${declaration.payable || declaration.payment ? ' payable' : ''}`,
+      ...(declaration.payment
+        ? [`function ${declaration.payment.quote} view returns (uint256)`]
+        : []),
+    ];
+    const callAbi = suppliedAbi ?? parseAbi(signatures);
+    const fn = this.contractFunction(callAbi, declaration.function);
+    if (
+      declaration.payable !== undefined &&
+      declaration.payable !== (fn.stateMutability === 'payable')
+    )
+      throw new Error('Payable declaration differs from package ABI');
+    const args = this.callArguments(fn, declaration.arguments, nft, inputs);
+    // Encoding also validates ABI values such as addresses, bytes and booleans.
+    encodeFunctionData({ abi: [fn], functionName: fn.name, args });
+    const quoteName = `quote${fn.name.charAt(0).toUpperCase()}${fn.name.slice(1)}`;
+    const hasQuote =
+      fn.stateMutability === 'payable' &&
+      callAbi.some((item) => item.type === 'function' && item.name === quoteName);
+    const payment = hasQuote
+      ? {
+          quote: toFunctionSignature({ ...fn, name: quoteName }),
+          arguments: declaration.arguments,
+        }
+      : declaration.payment;
+    let value = 0n;
+    if (payment) {
+      if (fn.stateMutability !== 'payable')
+        throw new Error('A quoted payment requires a payable function');
+      const quote = this.contractFunction(callAbi, payment.quote);
+      if (
+        !['view', 'pure'].includes(quote.stateMutability) ||
+        quote.outputs.length !== 1 ||
+        quote.outputs[0]!.type !== 'uint256'
+      )
+        throw new Error('Quote must return one uint256 from a view or pure function');
+      const quoteArgs = this.callArguments(
+        quote,
+        payment.arguments ?? (quote.inputs.length ? declaration.arguments : []),
+        nft,
+        inputs
+      );
+      value = (await this.client.readContract({
+        address: getAddress(nft.address),
+        account: getAddress(this.account!),
+        abi: [quote],
+        functionName: quote.name,
+        args: quoteArgs,
+      } as any)) as bigint;
+      if (typeof value !== 'bigint' || value < 0n) throw new Error('Invalid NFT payment quote');
+    }
+    const tx = await this.send(nft, fn.name, args, value, options, [fn]);
     const events: EmittedPublicEventReceipt[] = [];
     for (const log of tx.receipt.logs) {
       if (!same(log.address, this.anchorAddress)) continue;
@@ -267,12 +442,7 @@ export class NftService implements NftChainAdapter {
         if (
           event.eventName !== 'PublicEvent' ||
           !same(event.args.source, nft.address) ||
-          BigInt(event.args.subjectId) !== BigInt(nft.id) ||
-          event.args.eventType !== 'set_mood' ||
-          !same(
-            event.args.data,
-            encodeAbiParameters([{ type: 'uint256' }, { type: 'uint8' }], [BigInt(nft.id), mood])
-          )
+          BigInt(event.args.subjectId) !== BigInt(nft.id)
         )
           continue;
         events.push({
@@ -290,7 +460,6 @@ export class NftService implements NftChainAdapter {
         /* Other Anchor logs are not this action's event. */
       }
     }
-    if (events.length !== 1) throw new Error('Expected NFT public event missing from receipt');
-    return { transactionHash: tx.transactionHash, blockNumber: tx.blockNumber, event: events[0]! };
+    return { transactionHash: tx.transactionHash, blockNumber: tx.blockNumber, events };
   }
 }

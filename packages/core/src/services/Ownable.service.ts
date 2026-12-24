@@ -274,12 +274,28 @@ export default class OwnableService {
     this._rpc.set(id, rpc);
   }
 
+  private async assertPackageNft(cid: string, input: NftInput): Promise<void> {
+    const pkg = this.packages.info(cid);
+    if (!pkg.contractActions?.abi) return;
+    const manifest = JSON.parse(await this.packages.getAssetAsText(cid, 'package.json'));
+    const binding = manifest.nft;
+    if (
+      !binding ||
+      binding.network !== input.network ||
+      typeof binding.address !== 'string' ||
+      binding.address.toLowerCase() !== input.address.toLowerCase()
+    ) {
+      throw new Error('NFT binding differs from the package deployment metadata');
+    }
+  }
+
   async create(
     pkg: TypedPackage,
     onProgress?: LogProgress,
     options: { nft?: NftInput } = {}
   ): Promise<{ chain: EventChain; txHash?: string }> {
     const progress = new ProgressService(onProgress);
+    if (options.nft) await this.assertPackageNft(pkg.cid, options.nft);
     const address = this.eqty.address;
     const networkId = this.eqty.chainId;
     if (pkg.contractActions) {
@@ -323,6 +339,8 @@ export default class OwnableService {
 
   async init(chain: EventChain, cid: string, uniqueMessageHash?: string): Promise<EventChain> {
     return this.withOwnableWrites([chain.id], async () => {
+      const input = chain.events[0]?.parsedData?.nft;
+      if (input) await this.assertPackageNft(cid, input);
       const storeId = `ownable:${chain.id}`;
       const stored = (await this.stateStore.hasStore(storeId))
         ? await this.stateStore.get(storeId, 'chain')
@@ -1430,6 +1448,18 @@ export default class OwnableService {
   ): Promise<ReplayAttemptResult> {
     const publicEvent = this.toRegisterRuntimeEvent(event);
     return this.applyIndexedPublicEventStream(chain, [publicEvent], onProgress);
+  }
+
+  async registerPublicEvents(
+    chain: EventChain,
+    events: EmittedPublicEventReceipt[],
+    onProgress?: LogProgress
+  ): Promise<ReplayAttemptResult> {
+    return this.applyIndexedPublicEventStream(
+      chain,
+      events.map((event) => this.toRegisterRuntimeEvent(event)),
+      onProgress
+    );
   }
 
   async emitPublicEvent(

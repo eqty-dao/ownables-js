@@ -123,14 +123,21 @@ describe('OwnableService', () => {
     const eqty = {
       address: '0x1111111111111111111111111111111111111111',
       chainId: 84532,
-      sign: vi.fn((event: Event) => event.signWith({
-        getAddress: async () => eqty.address,
-        signTypedData: async () => `0x${'ab'.repeat(65)}`,
-      })),
+      sign: vi.fn((event: Event) =>
+        event.signWith({
+          getAddress: async () => eqty.address,
+          signTypedData: async () => `0x${'ab'.repeat(65)}`,
+        })
+      ),
       anchor: vi.fn(),
       submitAnchors: vi.fn(),
     };
-    const service = createService({} as any, { anchoring: false } as any, eqty as any, {} as any);
+    const service = createService(
+      {} as any,
+      { anchoring: false } as any,
+      eqty as any,
+      { info: () => basePkg } as any
+    );
     const nft = { network: 'eip155:84532', address: '0x2222222222222222222222222222222222222222' };
     const result = await service.create(basePkg as any, undefined, { nft });
     const event = eqty.sign.mock.calls[0][0];
@@ -138,6 +145,26 @@ describe('OwnableService', () => {
     expect(Object.keys(event.parsedData.nft).sort()).toEqual(['address', 'network']);
     expect(eqty.anchor).toHaveBeenCalledOnce();
     expect(eqty.submitAnchors).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a caller-supplied NFT address that differs from package metadata before signing', async () => {
+    const eqty = { sign: vi.fn() };
+    const service = createService(
+      {} as any,
+      {} as any,
+      eqty as any,
+      {
+        info: () => ({ ...basePkg, contractActions: { abi: 'nft-abi.json' } }),
+        getAssetAsText: async () =>
+          JSON.stringify({ nft: { network: 'eip155:84532', address: '0x' + '11'.repeat(20) } }),
+      } as any
+    );
+    await expect(
+      service.create(basePkg as any, undefined, {
+        nft: { network: 'eip155:84532', address: '0x' + '22'.repeat(20) },
+      })
+    ).rejects.toThrow(/package deployment metadata/);
+    expect(eqty.sign).not.toHaveBeenCalled();
   });
 
   it('terminates rpc when clearing', () => {

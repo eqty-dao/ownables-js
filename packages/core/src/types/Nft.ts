@@ -2,41 +2,86 @@ import type { EventChain } from 'eqty-core';
 import { Binary } from 'eqty-core';
 import type { NftInput, NftObject, TypedOwnableInfo } from './TypedOwnableInfo.js';
 import type { EmittedPublicEventReceipt } from './OwnableRuntime.js';
-export const NFT_MOOD_PROFILE = {
-  version: 1,
-  profile: 'erc721-mood-v1',
-  actions: {
-    set_mood: {
-      target: 'bound_nft',
-      function: 'setMood(uint256,uint8)',
-      arguments: [{ binding: 'nft.id' }, { input: 'mood', type: 'uint8', minimum: 0, maximum: 4 }],
-      payment: { quote: 'quoteRequest()' },
-    },
-  },
-  mint: {
-    target: 'bound_nft',
-    function: 'mint(address,uint256)',
-    arguments: [{ input: 'recipient', type: 'address' }, { binding: 'nft.id' }],
-    value: '0',
-  },
-} as const;
-export type NftContractActions = typeof NFT_MOOD_PROFILE;
-const canonical = (value: any): string =>
-  JSON.stringify(
-    value && typeof value === 'object'
-      ? Array.isArray(value)
-        ? value.map((v) => JSON.parse(canonical(v)))
-        : Object.fromEntries(
-            Object.keys(value)
-              .sort()
-              .map((k) => [k, JSON.parse(canonical(value[k]))])
-          )
-      : value
+export interface NftArgument {
+  binding?: 'nft.id';
+  input?: string;
+  type?: string;
+  minimum?: number | string;
+  maximum?: number | string;
+}
+export interface NftContractFunction {
+  target: 'bound_nft';
+  function: string;
+  arguments: readonly NftArgument[];
+  payable?: boolean;
+  payment?: { quote: string; arguments?: readonly NftArgument[] };
+  value?: '0';
+}
+export interface NftContractActions {
+  version: 1;
+  profile?: string;
+  abi?: string;
+  actions: Readonly<Record<string, NftContractFunction>>;
+  mint: NftContractFunction;
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function validArguments(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (argument) =>
+        object(argument) &&
+        ((argument.binding === 'nft.id' && argument.input === undefined) ||
+          (argument.binding === undefined &&
+            typeof argument.input === 'string' &&
+            /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(argument.input)))
+    )
   );
+}
+function validFunction(value: unknown): boolean {
+  if (
+    !object(value) ||
+    value.target !== 'bound_nft' ||
+    typeof value.function !== 'string' ||
+    !/^[a-zA-Z_][a-zA-Z0-9_]*\(.*\)$/.test(value.function) ||
+    !validArguments(value.arguments)
+  )
+    return false;
+  if (value.payable !== undefined && typeof value.payable !== 'boolean') return false;
+  if (value.value !== undefined && value.value !== '0') return false;
+  if (value.payment !== undefined) {
+    if (
+      !object(value.payment) ||
+      typeof value.payment.quote !== 'string' ||
+      !/^[a-zA-Z_][a-zA-Z0-9_]*\(.*\)$/.test(value.payment.quote) ||
+      (value.payment.arguments !== undefined && !validArguments(value.payment.arguments))
+    )
+      return false;
+  }
+  return true;
+}
 export function parseNftContractActions(value: unknown): NftContractActions {
-  if (canonical(value) !== canonical(NFT_MOOD_PROFILE))
+  if (
+    !object(value) ||
+    value.version !== 1 ||
+    !object(value.actions) ||
+    !validFunction(value.mint) ||
+    !Object.values(value.actions).every(validFunction)
+  ) {
     throw new Error('Unsupported NFT contract capabilities');
-  return NFT_MOOD_PROFILE;
+  }
+  if (
+    value.abi !== undefined &&
+    (typeof value.abi !== 'string' ||
+      !/^[a-zA-Z0-9_/-]+\.json$/.test(value.abi) ||
+      value.abi.startsWith('/'))
+  ) {
+    throw new Error('Invalid package ABI path');
+  }
+  return value as unknown as NftContractActions;
 }
 export function nftTokenId(ownableId: string): string {
   return BigInt(Binary.fromHex(ownableId).hash().hex).toString();
@@ -67,13 +112,16 @@ export interface NftTransaction {
 }
 export interface NftConfirmation {
   nft: NftObject;
-  method: 'mint' | 'setMood';
+  method: string;
+  kind?: 'mint' | 'action';
+  args?: readonly unknown[];
   recipient?: string;
-  mood?: number;
   value: bigint;
   gas: bigint;
 }
 export interface NftSendOptions {
+  kind?: 'mint' | 'action';
+  call?: { declaration: NftContractFunction; abi?: readonly unknown[] };
   confirm?(details: NftConfirmation): Promise<void>;
   submitted?(transactionHash: string): Promise<void>;
 }
@@ -84,9 +132,11 @@ export interface NftChainAdapter {
   ownership(nft: NftObject): Promise<NftOwnership>;
   mint(nft: NftObject, recipient: string, options?: NftSendOptions): Promise<NftTransaction>;
   transfer(nft: NftObject, recipient: string): Promise<NftTransaction>;
-  setMood(
+  execute(
     nft: NftObject,
-    mood: number,
+    declaration: NftContractFunction,
+    inputs: Record<string, unknown>,
+    abi?: readonly unknown[],
     options?: NftSendOptions
-  ): Promise<NftTransaction & { event: EmittedPublicEventReceipt }>;
+  ): Promise<NftTransaction & { events: EmittedPublicEventReceipt[] }>;
 }

@@ -1,3 +1,10 @@
+# [0.21.0](https://github.com/eqty-dao/ownables-js/compare/v0.20.0...v0.21.0) (2026-12-25)
+
+
+### Features
+
+* support package-defined NFT contract calls and quotes ([22a3a4d](https://github.com/eqty-dao/ownables-js/commit/22a3a4d6f756a0ec64e6d8a4c01cd47aa72e5a6f))
+
 # [0.20.0](https://github.com/eqty-dao/ownables-js/compare/v0.19.0...v0.20.0) (2026-12-21)
 
 

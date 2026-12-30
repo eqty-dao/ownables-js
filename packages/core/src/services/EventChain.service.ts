@@ -5,6 +5,7 @@ import type { ReplayAuthorityAnchorEvidence } from '../types/Replay.js';
 import type TypedDict from '../types/TypedDict.js';
 import type { StoredChainInfo } from '../types/EventChainStore.js';
 import type { LoggerLike } from '../logger.js';
+import { decodeStateDump, encodeStateDump } from '../utils/stateDump.js';
 import { AnchorValidationService } from './AnchorValidation.service.js';
 
 export default class EventChainService {
@@ -134,7 +135,7 @@ export default class EventChainService {
         state: chain.state.hex,
         latestHash: chain.latestHash.hex,
       };
-      data[`ownable:${chain.id}.state`] = new Map(stateDump);
+      data[`ownable:${chain.id}.state`] = { stateDump: encodeStateDump(stateDump) };
     }
 
     if (anchors.length > 0) {
@@ -157,7 +158,12 @@ export default class EventChainService {
   }
 
   private async getCurrentStateDump(id: string): Promise<StateDump> {
-    const map = await this.idb.getMap(`ownable:${id}.state`);
+    const storeId = `ownable:${id}.state`;
+    const stateDump = await this.idb.get(storeId, 'stateDump');
+    if (typeof stateDump === 'string') return decodeStateDump(stateDump);
+
+    // Read state written by versions that stored runtime keys individually.
+    const map = await this.idb.getMap(storeId);
     return Array.from(map.entries());
   }
 

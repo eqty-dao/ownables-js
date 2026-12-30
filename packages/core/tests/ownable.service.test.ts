@@ -3,8 +3,11 @@ import { Binary, Event, EventChain } from 'eqty-core';
 import JSZip from 'jszip';
 import { calculateOwnablePackageCid } from '../src/utils/calculateOwnablePackageCid';
 import { calculateAttachmentCid } from '../src/utils/ownableArchive';
+import { encodeStateDump } from '../src/utils/stateDump';
 
 import OwnableService from '../src/services/Ownable.service';
+import EventChainService from '../src/services/EventChain.service';
+import { AnchorValidationService } from '../src/services/AnchorValidation.service';
 import { PublicEventReplayService } from '../src/services/ReplayAuthority.service';
 
 const replay = new PublicEventReplayService();
@@ -296,8 +299,8 @@ describe('OwnableService', () => {
     const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
     const sign = vi.fn();
     const service = createService(
-      {} as any,
-      {} as any,
+      createStateStore() as any,
+      { getStateDump: vi.fn().mockResolvedValue(null) } as any,
       { address: '0xabc', sign } as any,
       {} as any
     );
@@ -305,7 +308,7 @@ describe('OwnableService', () => {
       execute: vi.fn().mockResolvedValue({ state: [['k', 'v']] }),
     };
     (service as any)._rpc.set(chain.id, rpc);
-    const storeSpy = vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
+    const storeSpy = vi.spyOn(service as any, 'writeChain').mockResolvedValue(undefined as any);
 
     const msg = { ping: true } as any;
     const result = await service.execute(chain, msg, [] as any);
@@ -313,15 +316,15 @@ describe('OwnableService', () => {
     expect(result).toEqual([['k', 'v']]);
     expect(rpc.execute).toHaveBeenCalledTimes(1);
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(storeSpy).toHaveBeenCalledWith(chain, [['k', 'v']]);
+    expect(storeSpy).toHaveBeenCalledOnce();
   });
 
   it('signs execute events with attachments when provided', async () => {
     const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
     const sign = vi.fn();
     const service = createService(
-      {} as any,
-      {} as any,
+      createStateStore() as any,
+      { getStateDump: vi.fn().mockResolvedValue(null) } as any,
       { address: '0xabc', sign } as any,
       {} as any
     );
@@ -329,7 +332,7 @@ describe('OwnableService', () => {
       execute: vi.fn().mockResolvedValue({ state: [['k', 'v']] }),
     };
     (service as any)._rpc.set(chain.id, rpc);
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
+    vi.spyOn(service as any, 'writeChain').mockResolvedValue(undefined as any);
 
     const attachment = new File(['hello world'], 'passport.pdf', {
       type: 'application/pdf',
@@ -595,6 +598,7 @@ describe('OwnableService', () => {
     const putAttachment = vi.fn(async (cid, bytes) => {
       cache.set(cid, bytes);
     });
+    (service as any).eventChains.getStateDump = vi.fn().mockResolvedValue(null);
     (service as any).consumption = { putAttachment, getAttachment: async (cid) => cache.get(cid) };
     const msg = { attach: { attachments: [{ cid, name: file.name }] } };
 
@@ -739,7 +743,7 @@ describe('OwnableService', () => {
     expect(stateStore.setAll).not.toHaveBeenCalled();
   });
 
-  it('retries initStore when post-write verification has no state entries', async () => {
+  it('initializes the runtime state dump without reading legacy state entries', async () => {
     const stateStore = createStateStore();
     stateStore.getAll.mockResolvedValue([]);
     const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
@@ -1050,7 +1054,6 @@ describe('OwnableService', () => {
     );
     const register = vi.fn().mockResolvedValue({ state: [['next', 1]] });
     (service as any)._rpc.set(chain.id, { register });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
 
     const event = {
       source: '0xsource',
@@ -1076,7 +1079,7 @@ describe('OwnableService', () => {
       status: 'confirmed',
       sources: ['stream'],
       localApplicationState: 'applied',
-      registerEventHash: expect.any(String),
+      insertionAnchor: { privateEventCount: 0, privateEventHash: chain.latestHash.hex, ordinal: 0 },
     });
   });
 
@@ -1100,7 +1103,6 @@ describe('OwnableService', () => {
     );
     const register = vi.fn().mockResolvedValue({ state: [['next', 1]] });
     (service as any)._rpc.set(chain.id, { register });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
 
     await service.registerPublicEvent(chain, {
       subjectId: Binary.fromHex(chain.id).hash().hex,
@@ -1475,7 +1477,11 @@ describe('OwnableService', () => {
     const expectedSubjectId = Binary.fromHex(chain.id).hash().hex;
     const stateStore = createStateStore();
     await stateStore.createStore(`ownable:${chain.id}`);
-    await stateStore.set(`ownable:${chain.id}`, 'state', chain.state.hex);
+    const chainJson = chain.toJSON();
+    await stateStore.setAll({
+      [`ownable:${chain.id}`]: { chain: chainJson, state: chain.state.hex },
+      [`ownable:${chain.id}.state`]: { stateDump: encodeStateDump([]) },
+    });
     const eqty = {
       address: '0xabc',
       sign: vi.fn(),
@@ -1491,14 +1497,15 @@ describe('OwnableService', () => {
         timestamp: 12,
       }),
     };
-    const eventChains = {
-      getStateDump: vi.fn().mockResolvedValue([]),
-    };
+    const eventChains = new EventChainService(
+      stateStore as any,
+      eqty as any,
+      new AnchorValidationService()
+    );
     const service = createService(stateStore as any, eventChains as any, eqty as any, {} as any);
     const encodePublicEvent = vi.fn().mockResolvedValue(Uint8Array.from([1, 2, 3]));
     const register = vi.fn().mockResolvedValue({ state: [['locally-applied', 1]] });
     (service as any)._rpc.set(chain.id, { encodePublicEvent, register });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
     const replay = await service.emitPublicEvent(chain, 'consume', { amount: 1 });
 
     expect(encodePublicEvent).toHaveBeenCalledWith('consume', expect.any(Uint8Array));
@@ -1519,6 +1526,10 @@ describe('OwnableService', () => {
     );
     expect(register).toHaveBeenCalledTimes(1);
     expect(replay.stateDump).toEqual([['locally-applied', 1]]);
+    expect(await eventChains.getStateDump(chain.id, chain.state.hex)).toEqual(replay.stateDump);
+    expect(eqty.sign).not.toHaveBeenCalled();
+    expect(chain.toJSON()).toEqual(chainJson);
+    expect(await stateStore.get(`ownable:${chain.id}`, 'chain')).toEqual(chainJson);
     expect(replay.appliedReplayKeys).toEqual([`0x${'44'.repeat(32)}:9`]);
     expect(replay.pendingPublicEvents).toMatchObject([
       {
@@ -1560,7 +1571,6 @@ describe('OwnableService', () => {
     const encodePublicEvent = vi.fn().mockResolvedValue(Uint8Array.from([1, 2, 3]));
     const register = vi.fn().mockResolvedValue({ state: [['locally-applied', 1]] });
     (service as any)._rpc.set(chain.id, { encodePublicEvent, register });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
 
     const replayPromise = service.emitPublicEvent(chain, 'consume', { amount: 1 });
 
@@ -1723,7 +1733,6 @@ describe('OwnableService', () => {
       encodePublicEvent: vi.fn().mockResolvedValue(Uint8Array.from([1, 2, 3])),
       register,
     });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
 
     const failed = await service.emitPublicEvent(chain, 'consume', { amount: 1 });
 
@@ -1745,10 +1754,8 @@ describe('OwnableService', () => {
     const repaired = await service.applyIndexedPublicEventSnapshot(chain, [event]);
 
     expect(register).toHaveBeenCalledTimes(2);
-    expect(eqty.sign).toHaveBeenCalledTimes(1);
-    expect(service.store as any).toHaveBeenCalledTimes(1);
-    expect(chain.events).toHaveLength(1);
-    expect(chain.events[0]?.isSigned()).toBe(true);
+    expect(eqty.sign).not.toHaveBeenCalled();
+    expect(chain.events).toHaveLength(0);
     expect(repaired).toMatchObject({
       stateDump: [['repaired', 1]],
       appliedReplayKeys: [publicEventReplayKey(event)],
@@ -1773,80 +1780,6 @@ describe('OwnableService', () => {
       'localDisplayError'
     );
   });
-
-  it.each(['signing', 'persistence'] as const)(
-    'rolls back a local public event after %s failure and repairs it once',
-    async (failure) => {
-      const stateStore = createStateStore();
-      const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
-      await stateStore.createStore(`ownable:${chain.id}`);
-      await stateStore.set(`ownable:${chain.id}`, 'state', chain.state.hex);
-      const event = {
-        source: '0xsource',
-        eventType: 'consume',
-        data: `0x${'33'.repeat(4)}`,
-        blockNumber: 5,
-        transactionHash: `0x${'55'.repeat(32)}`,
-        transactionIndex: 2,
-        logIndex: 9,
-      };
-      const eqty = {
-        address: '0xabc',
-        sign: vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            if (failure === 'signing') throw new Error('sign failed');
-          })
-          .mockImplementation(async (signedEvent: Event) => {
-            signedEvent.timestamp ??= 1;
-            signedEvent.signerAddress ??= '0xabc';
-            signedEvent.signature = Binary.fromHex(`0x${'11'.repeat(65)}`);
-          }),
-        emitPublicEvent: vi.fn().mockResolvedValue({
-          subjectId: Binary.fromHex(chain.id).hash().hex,
-          ...event,
-        }),
-      };
-      const service = createService(
-        stateStore as any,
-        { getStateDump: vi.fn().mockResolvedValue([]) } as any,
-        eqty as any,
-        {} as any
-      );
-      const register = vi.fn().mockResolvedValue({ state: [['repaired', 1]] });
-      (service as any)._rpc.set(chain.id, {
-        encodePublicEvent: vi.fn().mockResolvedValue(Uint8Array.from([1])),
-        register,
-      });
-      const store = vi.spyOn(service, 'store');
-      if (failure === 'persistence') {
-        store.mockRejectedValueOnce(new Error('store failed')).mockResolvedValue(undefined as any);
-      }
-
-      const failed = await service.emitPublicEvent(chain, 'consume', { amount: 1 });
-
-      expect(failed.complete).toBe(false);
-      expect(failed.pendingPublicEvents[0]).toMatchObject({
-        localApplicationState: 'failed',
-      });
-      expect(chain.events).toHaveLength(0);
-      expect(chain.isSigned()).toBe(true);
-
-      const repaired = await service.applyIndexedPublicEventSnapshot(chain, [event]);
-
-      expect(register).toHaveBeenCalledTimes(2);
-      expect(eqty.sign).toHaveBeenCalledTimes(2);
-      expect(store).toHaveBeenCalledTimes(failure === 'signing' ? 1 : 2);
-      expect(chain.events).toHaveLength(1);
-      expect(chain.events[0]?.isSigned()).toBe(true);
-      expect(repaired).toMatchObject({
-        stateDump: [['repaired', 1]],
-        confirmedPendingPublicEvents: [
-          { replayKey: publicEventReplayKey(event), localApplicationState: 'applied' },
-        ],
-      });
-    }
-  );
 
   it('retains a failed event anchor when a later private event precedes Hub repair', async () => {
     const stateStore = createStateStore();
@@ -1887,15 +1820,13 @@ describe('OwnableService', () => {
       encodePublicEvent: vi.fn().mockResolvedValue(Uint8Array.from([1])),
       register,
     });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
 
     await service.emitPublicEvent(chain, 'consume', { amount: 1 });
     const privateEvent = new Event({ '@context': 'execute_msg.json', update: {} }).addTo(chain);
     await eqty.sign(privateEvent);
     const repaired = await service.applyIndexedPublicEventSnapshot(chain, [event]);
 
-    expect(chain.events).toHaveLength(2);
-    expect(chain.events.every((stored) => stored.isSigned())).toBe(true);
+    expect(chain.events).toEqual([privateEvent]);
     expect(repaired.confirmedPendingPublicEvents[0]).toMatchObject({
       insertionAnchor: { privateEventCount: 0, ordinal: 0 },
     });
@@ -1952,69 +1883,16 @@ describe('OwnableService', () => {
     ]);
   });
 
-  it('recovers an applied local result after chain storage writes then reports an error', async () => {
-    const stateStore = createStateStore();
-    const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
-    await stateStore.createStore(`ownable:${chain.id}`);
-    await stateStore.set(`ownable:${chain.id}`, 'state', chain.state.hex);
-    const event = {
-      source: '0xsource',
-      eventType: 'consume',
-      data: '0x01',
-      blockNumber: 8,
-      transactionHash: `0x${'ab'.repeat(32)}`,
-      transactionIndex: 0,
-      logIndex: 1,
-    };
-    const eqty = {
-      address: '0xabc',
-      sign: vi.fn(async (signedEvent: Event) => {
-        signedEvent.timestamp = 1;
-        signedEvent.signerAddress = '0xabc';
-        signedEvent.signature = Binary.fromHex(`0x${'11'.repeat(65)}`);
-      }),
-      emitPublicEvent: vi
-        .fn()
-        .mockResolvedValue({ subjectId: Binary.fromHex(chain.id).hash().hex, ...event }),
-    };
-    const service = createService(
-      stateStore as any,
-      { getStateDump: vi.fn().mockResolvedValue([]) } as any,
-      eqty as any,
-      {} as any
-    );
-    const register = vi.fn().mockResolvedValue({ state: [['applied', 1]] });
-    (service as any)._rpc.set(chain.id, {
-      encodePublicEvent: vi.fn().mockResolvedValue(Uint8Array.from([1])),
-      register,
-    });
-    const actualStore = service.store.bind(service);
-    vi.spyOn(service, 'store').mockImplementationOnce(async (...args: any[]) => {
-      await actualStore(...args);
-      throw new Error('postwrite store error');
-    });
-
-    const local = await service.emitPublicEvent(chain, 'consume', { amount: 1 });
-    const confirmation = await service.applyIndexedPublicEventSnapshot(chain, [event]);
-
-    expect(local).toMatchObject({
-      stateDump: [['applied', 1]],
-      appliedReplayKeys: [publicEventReplayKey(event)],
-    });
-    expect(chain.events).toHaveLength(1);
-    expect(chain.events[0]?.isSigned()).toBe(true);
-    expect(confirmation.appliedReplayKeys).toEqual([]);
-    expect(register).toHaveBeenCalledTimes(1);
-    expect(eqty.sign).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['prewrite', 'postwrite'] as const)(
-    'handles %s applied replay-record write errors without a duplicate Hub replay',
+  it.each(['prewrite', 'partial', 'postwrite'] as const)(
+    'recovers from a %s state write error without applying the event twice',
     async (mode) => {
       const stateStore = createStateStore();
       const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
       await stateStore.createStore(`ownable:${chain.id}`);
-      await stateStore.set(`ownable:${chain.id}`, 'state', chain.state.hex);
+      await stateStore.setAll({
+        [`ownable:${chain.id}`]: { state: chain.state.hex },
+        [`ownable:${chain.id}.state`]: { stateDump: encodeStateDump([]) },
+      });
       const event = {
         source: '0xsource',
         eventType: 'consume',
@@ -2037,7 +1915,7 @@ describe('OwnableService', () => {
       };
       const service = createService(
         stateStore as any,
-        { getStateDump: vi.fn().mockResolvedValue([]) } as any,
+        new EventChainService(stateStore as any, eqty as any, new AnchorValidationService()),
         eqty as any,
         {} as any
       );
@@ -2046,32 +1924,32 @@ describe('OwnableService', () => {
         encodePublicEvent: vi.fn().mockResolvedValue(Uint8Array.from([1])),
         register,
       });
-      const originalSet = stateStore.set.getMockImplementation()!;
-      let failedAppliedRecordWrite = false;
-      stateStore.set.mockImplementation(async (store: string, key: string, value: any) => {
-        if (
-          !failedAppliedRecordWrite &&
-          key === publicEventReplayKey(event) &&
-          value.localApplicationState === 'applied'
-        ) {
-          failedAppliedRecordWrite = true;
-          if (mode === 'postwrite') await originalSet(store, key, value);
-          throw new Error(`${mode} replay record error`);
+      const write = stateStore.setAll.getMockImplementation()!;
+      stateStore.setAll.mockImplementationOnce(async (data) => {
+        if (mode === 'partial') {
+          const stateStoreId = `ownable:${chain.id}.state`;
+          await write({ [stateStoreId]: data[stateStoreId]! });
         }
-        await originalSet(store, key, value);
+        if (mode === 'postwrite') await write(data);
+        throw new Error(`${mode} state persistence error`);
       });
 
       const local = await service.emitPublicEvent(chain, 'consume', { amount: 1 });
       const confirmation = await service.applyIndexedPublicEventSnapshot(chain, [event]);
 
-      expect(chain.events).toHaveLength(1);
-      expect(local.stateDump).toEqual([['applied', 1]]);
-      expect(confirmation.appliedReplayKeys).toEqual([]);
-      expect(register).toHaveBeenCalledTimes(1);
-      if (mode === 'prewrite') {
+      expect(chain.events).toHaveLength(0);
+      expect(eqty.sign).not.toHaveBeenCalled();
+      expect(confirmation.stateDump).toEqual([['applied', 1]]);
+      if (mode !== 'postwrite') {
+        expect(local.stateDump).toEqual([]);
         expect(local.pendingPublicEvents[0]).toMatchObject({ localApplicationState: 'failed' });
+        expect(confirmation.appliedReplayKeys).toEqual([publicEventReplayKey(event)]);
+        expect(register).toHaveBeenCalledTimes(2);
       } else {
+        expect(local.stateDump).toEqual([['applied', 1]]);
         expect(local.pendingPublicEvents[0]).toMatchObject({ localApplicationState: 'applied' });
+        expect(confirmation.appliedReplayKeys).toEqual([]);
+        expect(register).toHaveBeenCalledTimes(1);
       }
     }
   );
@@ -2112,6 +1990,53 @@ describe('OwnableService', () => {
     ).toEqual([publicEventReplayKey(earlier), publicEventReplayKey(later)]);
   });
 
+  it('recognizes a previously signed register event without applying it again', async () => {
+    const owner = '0x1111111111111111111111111111111111111111';
+    const chain = EventChain.create(owner, 84532);
+    const event = {
+      source: owner,
+      eventType: 'stack',
+      data: '0x01',
+      blockNumber: 8,
+      transactionHash: `0x${'ab'.repeat(32)}`,
+      transactionIndex: 0,
+      logIndex: 0,
+    };
+    const legacy = new Event({ '@context': 'register_msg.json', ...event }).addTo(chain);
+    await legacy.signWith({
+      getAddress: async () => owner,
+      signTypedData: async () => `0x${'ab'.repeat(65)}`,
+    });
+    const chainJson = chain.toJSON();
+    const storeId = `ownable:${chain.id}`;
+    const stateStore = createStateStore();
+    await stateStore.setAll({
+      [storeId]: { chain: chainJson, state: chain.state.hex },
+      [`${storeId}.state`]: new Map([[[1], [1]]]),
+    });
+    const eqty = { address: owner, sign: vi.fn() };
+    const eventChains = new EventChainService(
+      stateStore as any,
+      eqty as any,
+      new AnchorValidationService()
+    );
+    const service = createService(stateStore, eventChains, eqty, {});
+    const register = vi.fn();
+    (service as any)._rpc.set(chain.id, { register });
+
+    const replay = await service.applyIndexedPublicEventSnapshot(chain, [event]);
+
+    expect(replay.stateDump).toEqual([['1', [1]]]);
+    expect(replay.appliedReplayKeys).toEqual([]);
+    expect(await service.listTrackedPublicEvents(chain.id)).toMatchObject([
+      { status: 'confirmed', registerEventHash: legacy.hash.hex },
+    ]);
+    expect(register).not.toHaveBeenCalled();
+    expect(eqty.sign).not.toHaveBeenCalled();
+    expect(chain.toJSON()).toEqual(chainJson);
+    expect(await stateStore.get(storeId, 'chain')).toEqual(chainJson);
+  });
+
   it('replays a legacy pending record without local application state', async () => {
     const stateStore = createStateStore();
     const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
@@ -2149,13 +2074,12 @@ describe('OwnableService', () => {
     );
     const register = vi.fn().mockResolvedValue({ state: [['replayed', 1]] });
     (service as any)._rpc.set(chain.id, { register });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
 
     const replayed = await service.applyIndexedPublicEventSnapshot(chain, [event]);
 
     expect(register).toHaveBeenCalledTimes(1);
-    expect(eqty.sign).toHaveBeenCalledTimes(1);
-    expect(chain.events).toHaveLength(1);
+    expect(eqty.sign).not.toHaveBeenCalled();
+    expect(chain.events).toHaveLength(0);
     expect(replayed).toMatchObject({ appliedReplayKeys: [publicEventReplayKey(event)] });
     expect(await service.listTrackedPublicEvents(chain.id)).toMatchObject([
       {
@@ -2201,10 +2125,9 @@ describe('OwnableService', () => {
     const encodePublicEvent = vi.fn().mockResolvedValue(Uint8Array.from([1, 2, 3]));
     const register = vi.fn().mockResolvedValue({ state: [['confirmed', 1]] });
     (service as any)._rpc.set(chain.id, { encodePublicEvent, register });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
 
     const localReplay = await service.emitPublicEvent(chain, 'consume', { amount: 1 });
-    expect(localReplay.pendingPublicEvents[0]?.registerEventHash).toMatch(/^0x/);
+    expect(localReplay.pendingPublicEvents[0]).not.toHaveProperty('registerEventHash');
 
     const confirmation = await service.applyIndexedPublicEventSnapshot(chain, [
       {
@@ -2290,6 +2213,105 @@ describe('OwnableService', () => {
     ]);
   });
 
+  it('persists cumulative public state when the Hub and receipt race, with an intact private chain', async () => {
+    const owner = '0x1111111111111111111111111111111111111111';
+    const chain = EventChain.create(owner, 84532);
+    await new Event({ '@context': 'instantiate_msg.json' }).addTo(chain).signWith({
+      getAddress: async () => owner,
+      signTypedData: async () => `0x${'ab'.repeat(65)}`,
+    });
+    const chainJson = chain.toJSON();
+    const storeId = `ownable:${chain.id}`;
+    const stateStore = createStateStore();
+    await stateStore.setAll({
+      [storeId]: { chain: chainJson, state: chain.state.hex, latestHash: chain.latestHash.hex },
+      [`${storeId}.state`]: new Map([
+        [[1], [1]],
+        [[2], [9]],
+      ]),
+    });
+
+    const subjectId = Binary.fromHex(chain.id).hash().hex;
+    const event = {
+      source: owner,
+      eventType: 'stack',
+      data: '0x01',
+      blockNumber: 8,
+      transactionHash: `0x${'ab'.repeat(32)}`,
+      transactionIndex: 0,
+      logIndex: 0,
+    };
+    let resolveReceipt!: (receipt: typeof event & { subjectId: string }) => void;
+    const receipt = new Promise((resolve: typeof resolveReceipt) => {
+      resolveReceipt = resolve;
+    });
+    const eqty = {
+      address: owner,
+      sign: vi.fn(),
+      anchor: vi.fn(),
+      emitPublicEvent: vi.fn().mockReturnValue(receipt),
+    };
+    const eventChains = new EventChainService(
+      stateStore as any,
+      eqty as any,
+      new AnchorValidationService()
+    );
+    const service = createService(stateStore, eventChains, eqty, {});
+    const register = vi.fn(async (_event, _info, state) => ({
+      state: [[Uint8Array.of(1), Uint8Array.of(state[0][1][0] + 1)]],
+    }));
+    (service as any)._rpc.set(chain.id, {
+      encodePublicEvent: vi.fn().mockResolvedValue(Uint8Array.from([1])),
+      register,
+    });
+
+    const emitted = service.emitPublicEvent(chain, 'stack', {});
+    await vi.waitFor(() => expect(eqty.emitPublicEvent).toHaveBeenCalledOnce());
+    const streamed = service.applyIndexedPublicEventStream(chain, [event]);
+    resolveReceipt({ ...event, subjectId });
+    const [streamResult, receiptResult] = await Promise.all([streamed, emitted]);
+    expect(streamResult.stateDump).toEqual([[Uint8Array.of(1), Uint8Array.of(2)]]);
+    expect(receiptResult.stateDump).toEqual(streamResult.stateDump);
+    expect(register).toHaveBeenCalledTimes(1);
+
+    const next = { ...event, logIndex: 1 };
+    const snapshot = await service.applyIndexedPublicEventSnapshot(chain, [event, next]);
+    expect(snapshot.appliedReplayKeys).toEqual([publicEventReplayKey(next)]);
+    expect(snapshot.stateDump).toEqual([[Uint8Array.of(1), Uint8Array.of(3)]]);
+    expect(await eventChains.getStateDump(chain.id, chain.state.hex)).toEqual(snapshot.stateDump);
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(eqty.sign).not.toHaveBeenCalled();
+    expect(eqty.anchor).not.toHaveBeenCalled();
+    expect(chain.toJSON()).toEqual(chainJson);
+    expect(await stateStore.get(storeId, 'chain')).toEqual(chainJson);
+    expect(await stateStore.get(storeId, 'latestHash')).toBe(chain.latestHash.hex);
+
+    const execute = vi.fn(async (_event, _info, state) => ({ state }));
+    (service as any)._rpc.get(chain.id).execute = execute;
+    eqty.sign.mockImplementationOnce((event: Event) =>
+      event.signWith({
+        getAddress: async () => owner,
+        signTypedData: async () => `0x${'ab'.repeat(65)}`,
+      })
+    );
+    const incoming = service.applyIndexedPublicEventStream(chain, [{ ...event, logIndex: 2 }]);
+    const privateAction = service.execute(chain, { update: {} }, snapshot.stateDump);
+    const [incomingResult, executedState] = await Promise.all([incoming, privateAction]);
+    expect(incomingResult.stateDump).toEqual([[Uint8Array.of(1), Uint8Array.of(4)]]);
+    expect(execute).toHaveBeenCalledWith(
+      { update: {} },
+      { sender: owner, funds: [] },
+      executedState
+    );
+    expect(executedState).toEqual(incomingResult.stateDump);
+    expect(await eventChains.getStateDump(chain.id, chain.state.hex)).toEqual(executedState);
+    expect(chain.events.map((event) => event.parsedData['@context'])).toEqual([
+      'instantiate_msg.json',
+      'execute_msg.json',
+    ]);
+    expect(eqty.sign).toHaveBeenCalledOnce();
+  });
+
   it('merges snapshot and stream deliveries idempotently across the same replay identity', async () => {
     const stateStore = createStateStore();
     const chain = EventChain.create('0x1111111111111111111111111111111111111111', 84532);
@@ -2316,7 +2338,6 @@ describe('OwnableService', () => {
     );
     const register = vi.fn().mockResolvedValue({ state: [['confirmed', 1]] });
     (service as any)._rpc.set(chain.id, { register });
-    vi.spyOn(service, 'store').mockResolvedValue(undefined as any);
     const event = {
       source: '0xsource',
       eventType: 'consume',

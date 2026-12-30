@@ -1,4 +1,5 @@
 import { nftInfo, parseNftContractActions } from '../types/Nft.js';
+import { encodeStateDump } from '../utils/stateDump.js';
 import { EventChain, Event, Binary } from 'eqty-core';
 import { encode } from 'cbor-x';
 import type TypedDict from '../types/TypedDict.js';
@@ -633,61 +634,43 @@ export default class OwnableService {
     return registerEvent?.hash.hex;
   }
 
-  private async applyPublicEventToChain(
+  private async applyPublicEventToState(
     chain: EventChain,
-    event: PublicEvent,
+    record: ReconciledPublicEvent,
     stateDump: StateDump,
-    progress: ProgressService
-  ): Promise<{ stateDump: StateDump; registerEventHash?: string }> {
+    replayStoreId: string
+  ): Promise<StateDump> {
+    const event = this.toRegisterRuntimeEvent(record.event);
     if (this.isAutomaticNft(chain)) {
       const info = await this.rpc(chain.id).query({ get_info: {} }, stateDump);
       const binding = nftInfo(info, chain.id);
-      if (event.source.toLowerCase() !== binding.address) throw new Error('Unexpected NFT public event source');
-    }
-    const info: CosmWasmMessageInfo = {
-      sender: this.eqty.address,
-      funds: [],
-    };
-    const candidate = EventChain.from(chain.toJSON());
-    const { state } = await this.rpc(chain.id).register(
-      this.toRegisterRpcPayload(event),
-      info,
-      stateDump
-    );
-    if (this.isAutomaticNft(chain)) {
-      await this.stateStore.setAll(`ownable:${chain.id}.state`, new Map(state));
-      return { stateDump: state };
-    }
-    const registerEvent = new Event({
-      '@context': 'register_msg.json',
-      ...event,
-    });
-    registerEvent.addTo(candidate);
-    try {
-      await progress.step('signPublicEvent', () => this.eqty.sign(registerEvent));
-      await this.store(candidate, state);
-      chain.events = candidate.events;
-    } catch (cause) {
-      const persistedChain = await this.stateStore
-        .get(`ownable:${chain.id}`, 'chain')
-        .catch(() => undefined);
-      if (persistedChain && registerEvent.isSigned()) {
-        const recoveredChain = EventChain.from(persistedChain);
-        const persistedEvent = recoveredChain.events.find(
-          (stored) => stored.isSigned() && stored.hash.hex === registerEvent.hash.hex
-        );
-        if (persistedEvent) {
-          chain.events = recoveredChain.events;
-          return { stateDump: state, registerEventHash: persistedEvent.hash.hex };
-        }
-      }
-      throw cause;
+      if (event.source.toLowerCase() !== binding.address)
+        throw new Error('Unexpected NFT public event source');
     }
 
-    return {
-      stateDump: state,
-      ...(registerEvent.isSigned() ? { registerEventHash: registerEvent.hash.hex } : {}),
-    };
+    const { state } = await this.rpc(chain.id).register(
+      this.toRegisterRpcPayload(event),
+      { sender: this.eqty.address, funds: [] },
+      stateDump
+    );
+    const stateStoreId = `ownable:${chain.id}.state`;
+    const encodedState = encodeStateDump(state);
+    try {
+      await this.stateStore.setAll({
+        [stateStoreId]: { stateDump: encodedState },
+        [replayStoreId]: { [record.replayKey]: record },
+      });
+    } catch (cause) {
+      const persisted = await this.stateStore.get(replayStoreId, record.replayKey);
+      if (persisted?.localApplicationState !== 'applied') {
+        // Some adapters write the stores sequentially. Roll back a state-only write.
+        if ((await this.stateStore.get(stateStoreId, 'stateDump')) === encodedState) {
+          await this.stateStore.set(stateStoreId, 'stateDump', encodeStateDump(stateDump));
+        }
+        throw cause;
+      }
+    }
+    return state;
   }
 
   private toRegisterRuntimeEvent(
@@ -1229,29 +1212,30 @@ export default class OwnableService {
   async applyIndexedPublicEventSnapshot(
     chain: EventChain,
     indexedPublicEvents: IndexedPublicEvent[],
-    onProgress?: LogProgress
+    _onProgress?: LogProgress
   ): Promise<ReplayAttemptResult> {
-    const reconcile = () => this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'snapshot', onProgress);
-    return this.isAutomaticNft(chain) ? this.withOwnableWrites([chain.id], reconcile) : reconcile();
+    return this.withOwnableWrites([chain.id], () =>
+      this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'snapshot')
+    );
   }
 
   async applyIndexedPublicEventStream(
     chain: EventChain,
     indexedPublicEvents: IndexedPublicEvent[],
-    onProgress?: LogProgress
+    _onProgress?: LogProgress
   ): Promise<ReplayAttemptResult> {
-    const reconcile = () => this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'stream', onProgress);
-    return this.isAutomaticNft(chain) ? this.withOwnableWrites([chain.id], reconcile) : reconcile();
+    return this.withOwnableWrites([chain.id], () =>
+      this.reconcileIndexedPublicEvents(chain, indexedPublicEvents, 'stream')
+    );
   }
 
   private async reconcileIndexedPublicEvents(
     chain: EventChain,
     indexedPublicEvents: IndexedPublicEvent[],
-    source: IndexedPublicEventTransportOrigin,
-    onProgress?: LogProgress
+    source: IndexedPublicEventTransportOrigin
   ): Promise<ReplayAttemptResult> {
-    const progress = new ProgressService(onProgress);
-    const stateDump = await this.eventChains.getStateDump(chain.id, chain.state.hex);
+    const currentChain = await this.storedChain(chain);
+    const stateDump = await this.eventChains.getStateDump(chain.id, currentChain.state.hex);
     if (!stateDump) throw Error('State mismatch for register public event');
 
     const replayStoreId = await this.ensureReplayStore(chain.id);
@@ -1302,7 +1286,7 @@ export default class OwnableService {
         continue;
       }
 
-      const signedRegisterEventHash = this.signedRegisterEventHash(chain, indexedEvent);
+      const signedRegisterEventHash = this.signedRegisterEventHash(currentChain, indexedEvent);
       if (signedRegisterEventHash) {
         const confirmedRecord = this.replayRecord(
           indexedEvent,
@@ -1321,16 +1305,7 @@ export default class OwnableService {
         continue;
       }
 
-      const runtimeEvent = this.toRegisterRuntimeEvent(indexedEvent);
       try {
-        const applied = await this.applyPublicEventToChain(
-          chain,
-          runtimeEvent,
-          nextState,
-          progress
-        );
-        nextState = applied.stateDump;
-
         const confirmedRecord = this.replayRecord(
           indexedEvent,
           'confirmed',
@@ -1339,11 +1314,16 @@ export default class OwnableService {
             : [source],
           {
             localApplicationState: 'applied',
-            ...this.replayRecordPersistenceDetails(existing),
-            ...(applied.registerEventHash ? { registerEventHash: applied.registerEventHash } : {}),
+            insertionAnchor:
+              existing?.insertionAnchor ?? (await this.publicEventInsertionAnchor(currentChain)),
           }
         );
-        await this.stateStore.set(replayStoreId, replayKey, confirmedRecord);
+        nextState = await this.applyPublicEventToState(
+          currentChain,
+          confirmedRecord,
+          nextState,
+          replayStoreId
+        );
 
         base.appliedEvents.push(indexedEvent);
         base.appliedReplayKeys.push(replayKey);
@@ -1394,51 +1374,58 @@ export default class OwnableService {
     onProgress?: LogProgress,
     attachments: EventAttachmentInput[] = []
   ): Promise<StateDump> {
-    if (this.isAutomaticNft(chain)) throw new Error('Private execution is unavailable for NFT Ownables');
-    const progress = new ProgressService(onProgress);
-    const candidate = EventChain.from(chain.toJSON());
-    const info = { sender: this.eqty.address, funds: [] } as CosmWasmMessageInfo;
-    const { '@context': _context, ...message } = msg;
-    const { state: newStateDump } = await this.rpc(chain.id).execute(message, info, stateDump);
-    const event = new Event({ '@context': 'execute_msg.json', ...message }).addTo(candidate);
-    const declaredAttachments = message.attach?.attachments;
-    const signedCids = new Set<string>();
-    if (Array.isArray(declaredAttachments)) {
-      for (const attachment of declaredAttachments) {
-        signedCids.add(requireString(attachment?.cid, 'Dossier attachment CID'));
+    if (this.isAutomaticNft(chain))
+      throw new Error('Private execution is unavailable for NFT Ownables');
+    return this.withOwnableWrites([chain.id], async () => {
+      const currentChain = await this.storedChain(chain);
+      if (currentChain.state.hex !== chain.state.hex) throw Error('State mismatch for execute');
+      const progress = new ProgressService(onProgress);
+      const candidate = EventChain.from(chain.toJSON());
+      const info = { sender: this.eqty.address, funds: [] } as CosmWasmMessageInfo;
+      const { '@context': _context, ...message } = msg;
+      const currentState =
+        (await this.eventChains.getStateDump(chain.id, chain.state.hex)) ?? stateDump;
+      const { state: newStateDump } = await this.rpc(chain.id).execute(message, info, currentState);
+      const event = new Event({ '@context': 'execute_msg.json', ...message }).addTo(candidate);
+      const declaredAttachments = message.attach?.attachments;
+      const signedCids = new Set<string>();
+      if (Array.isArray(declaredAttachments)) {
+        for (const attachment of declaredAttachments) {
+          signedCids.add(requireString(attachment?.cid, 'Dossier attachment CID'));
+        }
       }
-    }
-    const referenced = new Map<string, Uint8Array>();
-    const attachmentTypes = new Map<string, string>();
-    for (const attachment of attachments) {
-      const bytes = new Uint8Array(await attachment.file.arrayBuffer());
-      if (signedCids.has(attachment.name)) {
-        await assertAttachmentCid(attachment.name, bytes);
-        referenced.set(attachment.name, bytes);
-        attachmentTypes.set(attachment.name, attachment.file.type);
-      } else {
-        event.addAttachment(
-          attachment.name,
-          bytes,
-          attachment.file.type || 'application/octet-stream'
-        );
+      const referenced = new Map<string, Uint8Array>();
+      const attachmentTypes = new Map<string, string>();
+      for (const attachment of attachments) {
+        const bytes = new Uint8Array(await attachment.file.arrayBuffer());
+        if (signedCids.has(attachment.name)) {
+          await assertAttachmentCid(attachment.name, bytes);
+          referenced.set(attachment.name, bytes);
+          attachmentTypes.set(attachment.name, attachment.file.type);
+        } else {
+          event.addAttachment(
+            attachment.name,
+            bytes,
+            attachment.file.type || 'application/octet-stream'
+          );
+        }
       }
-    }
-    for (const cid of signedCids) {
-      if (referenced.has(cid)) continue;
-      const bytes = await this.getAttachment(cid);
-      if (!bytes) throw new Error(`Missing Dossier attachment ${cid}`);
-      await assertAttachmentCid(cid, bytes);
-    }
+      for (const cid of signedCids) {
+        if (referenced.has(cid)) continue;
+        const bytes = await this.getAttachment(cid);
+        if (!bytes) throw new Error(`Missing Dossier attachment ${cid}`);
+        await assertAttachmentCid(cid, bytes);
+      }
 
-    await progress.step('signEvent', () => this.eqty.sign(event));
-    if (referenced.size) await this.putAttachments(referenced, attachmentTypes);
+      await progress.step('signEvent', () => this.eqty.sign(event));
+      if (referenced.size) await this.putAttachments(referenced, attachmentTypes);
 
-    // Store without submitting anchors yet; submission is controlled by caller
-    await this.store(candidate, newStateDump);
-    chain.events = candidate.events;
+      // Store without submitting anchors yet; submission is controlled by caller
+      await this.writeChain(candidate, newStateDump, this.anchoring);
+      chain.events = candidate.events;
 
-    return newStateDump;
+      return newStateDump;
+    });
   }
 
   async registerPublicEvent(
@@ -1468,7 +1455,8 @@ export default class OwnableService {
     payload: TypedDict,
     onProgress?: LogProgress
   ): Promise<ReplayAttemptResult> {
-    if (this.isAutomaticNft(chain)) throw new Error('NFT Ownables receive public events from their bound NFT');
+    if (this.isAutomaticNft(chain))
+      throw new Error('NFT Ownables receive public events from their bound NFT');
     const progress = new ProgressService(onProgress);
     const stateDump = await this.eventChains.getStateDump(chain.id, chain.state.hex);
     if (!stateDump) throw Error('State mismatch for emit public event');
@@ -1514,74 +1502,69 @@ export default class OwnableService {
       return result;
     }
 
-    const runtimeEvent = this.toRegisterRuntimeEvent(publicEvent);
-    const insertionAnchor = await this.publicEventInsertionAnchor(chain);
-    const pendingRecord = this.replayRecord(runtimeEvent, 'pending', ['local'], {
+    await this.stateStore.delete(replayStoreId, provisionalPendingRecord.replayKey);
+    return this.withOwnableWrites([chain.id], () =>
+      this.applyPublicEventReceipt(chain, publicEvent, replayStoreId)
+    );
+  }
+
+  private async applyPublicEventReceipt(
+    chain: EventChain,
+    receipt: EmittedPublicEventReceipt,
+    replayStoreId: string
+  ): Promise<ReplayAttemptResult> {
+    const currentChain = await this.storedChain(chain);
+    const stateDump = await this.eventChains.getStateDump(chain.id, currentChain.state.hex);
+    if (!stateDump) throw Error('State mismatch for register public event');
+
+    const event = this.toRegisterRuntimeEvent(receipt);
+    const replayKey = this.replay.key(event);
+    const existing = (await this.stateStore.get(replayStoreId, replayKey)) as
+      | ReconciledPublicEvent
+      | undefined;
+    if (existing?.status === 'confirmed' || existing?.localApplicationState === 'applied') {
+      const updated = {
+        ...existing,
+        sources: this.mergeReplayRecordSources(existing.sources, 'local'),
+      };
+      await this.stateStore.set(replayStoreId, replayKey, updated);
+      const result = this.emptyReplayAttemptResult(stateDump);
+      result.duplicateReplayKeys.push(replayKey);
+      result.duplicatePublicEvents.push(updated);
+      return result;
+    }
+
+    const insertionAnchor =
+      existing?.insertionAnchor ?? (await this.publicEventInsertionAnchor(currentChain));
+    const pendingRecord = this.replayRecord(event, 'pending', ['local'], {
       localApplicationState: 'pending',
       insertionAnchor,
     });
-    await this.stateStore.delete(replayStoreId, provisionalPendingRecord.replayKey);
-    await this.stateStore.set(replayStoreId, pendingRecord.replayKey, pendingRecord);
+    await this.stateStore.set(replayStoreId, replayKey, pendingRecord);
 
-    let applied: { stateDump: StateDump; registerEventHash?: string };
+    const appliedRecord = { ...pendingRecord, localApplicationState: 'applied' as const };
     try {
-      applied = await this.applyPublicEventToChain(chain, runtimeEvent, stateDump, progress);
+      const state = await this.applyPublicEventToState(
+        currentChain,
+        appliedRecord,
+        stateDump,
+        replayStoreId
+      );
+      return this.localAppliedReplayResult(state, event, appliedRecord);
     } catch (cause) {
-      const failedRecord = this.replayRecord(runtimeEvent, 'pending', ['local'], {
-        localApplicationState: 'failed',
+      const failedRecord = {
+        ...pendingRecord,
+        localApplicationState: 'failed' as const,
         localDisplayError: this.localDisplayError(cause),
-        insertionAnchor,
-      });
-      await this.stateStore.set(replayStoreId, failedRecord.replayKey, failedRecord);
+      };
+      await this.stateStore.set(replayStoreId, replayKey, failedRecord);
 
       const result = this.emptyReplayAttemptResult(stateDump);
       result.complete = false;
       result.pendingPublicEvents.push(failedRecord);
-      result.ignoredPublicEvents.push({
-        replayKey: failedRecord.replayKey,
-        event: runtimeEvent,
-        reason: 'register_failed',
-        cause,
-      });
+      result.ignoredPublicEvents.push({ replayKey, event, reason: 'register_failed', cause });
       return result;
     }
-
-    const appliedRecord = this.replayRecord(runtimeEvent, 'pending', ['local'], {
-      localApplicationState: 'applied',
-      insertionAnchor,
-      ...(applied.registerEventHash ? { registerEventHash: applied.registerEventHash } : {}),
-    });
-    try {
-      await this.stateStore.set(replayStoreId, appliedRecord.replayKey, appliedRecord);
-    } catch (cause) {
-      const persistedRecord = (await this.stateStore
-        .get(replayStoreId, appliedRecord.replayKey)
-        .catch(() => undefined)) as ReconciledPublicEvent | undefined;
-      if (persistedRecord?.localApplicationState === 'applied') {
-        return this.localAppliedReplayResult(applied.stateDump, runtimeEvent, persistedRecord);
-      }
-
-      const failedRecord = this.replayRecord(runtimeEvent, 'pending', ['local'], {
-        localApplicationState: 'failed',
-        localDisplayError: this.localDisplayError(cause),
-        insertionAnchor,
-        ...(applied.registerEventHash ? { registerEventHash: applied.registerEventHash } : {}),
-      });
-      await this.stateStore.set(replayStoreId, failedRecord.replayKey, failedRecord);
-
-      const result = this.emptyReplayAttemptResult(applied.stateDump);
-      result.complete = false;
-      result.pendingPublicEvents.push(failedRecord);
-      result.ignoredPublicEvents.push({
-        replayKey: failedRecord.replayKey,
-        event: runtimeEvent,
-        reason: 'register_failed',
-        cause,
-      });
-      return result;
-    }
-
-    return this.localAppliedReplayResult(applied.stateDump, runtimeEvent, appliedRecord);
   }
 
   private localAppliedReplayResult(
@@ -1847,14 +1830,14 @@ export default class OwnableService {
           state: source.state.hex,
           isConsumed: true,
         },
-        [`${sourceStore}.state`]: new Map(result.state),
+        [`${sourceStore}.state`]: { stateDump: encodeStateDump(result.state) },
         [receiverStore]: {
           chain: receiver.toJSON(),
           latestHash: receiver.latestHash.hex,
           state: receiver.state.hex,
           ...(this.anchoring ? { [`consume-anchor:${signedIngest.hash.hex}`]: 'pending' } : {}),
         },
-        [`${receiverStore}.state`]: new Map(receiverState),
+        [`${receiverStore}.state`]: { stateDump: encodeStateDump(receiverState) },
       });
       consumable.events = source.events;
       consumer.events = receiver.events;
@@ -1918,7 +1901,7 @@ export default class OwnableService {
       };
 
       if (stateDump) {
-        data[stateStoreId] = new Map(stateDump);
+        data[stateStoreId] = { stateDump: encodeStateDump(stateDump) };
       }
 
       try {
@@ -1934,10 +1917,10 @@ export default class OwnableService {
 
       const verifyData = await Promise.all([
         this.stateStore.get(storeId, 'state'),
-        stateDump ? this.stateStore.getAll(stateStoreId) : Promise.resolve(null),
+        stateDump ? this.stateStore.get(stateStoreId, 'stateDump') : Promise.resolve(null),
       ]);
 
-      if (verifyData[0] !== chainData.state || (stateDump && !verifyData[1]?.length)) {
+      if (verifyData[0] !== chainData.state || (stateDump && typeof verifyData[1] !== 'string')) {
         throw new Error('Data verification failed after write');
       }
     });
@@ -1972,7 +1955,7 @@ export default class OwnableService {
           state: chain.state.hex,
           latestHash: chain.latestHash.hex,
         },
-        [stateStoreId]: new Map(stateDump),
+        [stateStoreId]: { stateDump: encodeStateDump(stateDump) },
       };
 
       await this.stateStore.setAll(data);

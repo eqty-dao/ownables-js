@@ -40,11 +40,8 @@ export type ReconciledPublicEventStatus = 'pending' | 'confirmed';
 export type PublicEventLocalApplicationState = 'pending' | 'applied' | 'failed';
 
 /**
- * Positions a public event that has not yet produced a signed register event.
- *
- * The anchor is derived from the chain at receipt time. It deliberately avoids
- * wall-clock time, so two receipts at the same chain position stay stable
- * across reloads and later Hub delivery.
+ * Positions a public event relative to the private chain for the timeline.
+ * The position stays stable across reloads and later Hub delivery.
  */
 export interface PublicEventInsertionAnchor {
   privateEventCount: number;
@@ -58,6 +55,7 @@ export interface ReconciledPublicEvent extends ReplayEventMetadata {
   localApplicationState?: PublicEventLocalApplicationState;
   localDisplayError?: string;
   insertionAnchor?: PublicEventInsertionAnchor;
+  /** Reference to a register event written by older versions. */
   registerEventHash?: string;
 }
 

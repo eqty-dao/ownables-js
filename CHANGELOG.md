@@ -1,3 +1,10 @@
+## [0.21.1](https://github.com/eqty-dao/ownables-js/compare/v0.21.0...v0.21.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **core:** apply public events without private chain entries ([#47](https://github.com/eqty-dao/ownables-js/issues/47)) ([eee452b](https://github.com/eqty-dao/ownables-js/commit/eee452b1a437fc3befe5489a3e066f004ba99e3b))
+
 # [0.21.0](https://github.com/eqty-dao/ownables-js/compare/v0.20.0...v0.21.0) (2026-12-25)
 
 
